@@ -99,7 +99,7 @@ class ComptabilisationDocumentService:
         )
         if actual != expected or existing.date_ecriture != operation_date or existing.libelle != libelle:
             raise ValidationError(
-                "Une écriture existe déjà pour cette facture, mais son contenu est différent. "
+                "Une écriture existe déjà pour cette source, mais son contenu est différent. "
                 "Aucune seconde écriture n'a été créée."
             )
 
