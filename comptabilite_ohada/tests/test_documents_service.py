@@ -21,6 +21,11 @@ class ComptabilisationDocumentServiceTest(TestCase):
         self.client_account = self._account("411", "Clients", "ACTIF", "DEBIT")
         self.product_account = self._account("706", "Prestations", "PRODUIT", "CREDIT")
         self.tax_account = self._account("4431", "TVA facturée", "PASSIF", "CREDIT")
+        self.treasury_account = self._account("5711", "Caisse principale", "ACTIF", "DEBIT")
+        self.settlement_journal = JournalComptable.objects.create(
+            entreprise_id=self.company, code="TR",
+            libelle="Règlements", type_journal="CAISSE",
+        )
         self.journal = JournalComptable.objects.create(
             entreprise_id=self.company, code="VN",
             libelle="Ventes", type_journal="VENTES",
@@ -34,7 +39,7 @@ class ComptabilisationDocumentServiceTest(TestCase):
             entreprise_id=self.company, devise="XOF",
             journal_ventes_code="VN", compte_client_code="411",
             compte_produit_defaut_code="706",
-            comptes_tva={"18.00": "4431"},
+            comptes_tva={"18.00": "4431"}, journal_reglements_code="TR",
         )
 
     def _account(self, code, label, nature, sens):
@@ -116,3 +121,55 @@ class ComptabilisationDocumentServiceTest(TestCase):
                 }],
             )
         self.assertEqual(EcritureComptable.objects.count(), 0)
+
+
+    def test_posts_invoice_receipt_to_customer_account_idempotently(self):
+        entry = ComptabilisationDocumentService.comptabiliser_reglement(
+            entreprise_id=self.company, payment_id="movement-001",
+            invoice_id="invoice-001", invoice_reference="FAC-2026-001",
+            date_ecriture=self.date, devise="XOF", montant=Decimal("25000"),
+            compte_tresorerie_code="5711",
+        )
+        repeated = ComptabilisationDocumentService.comptabiliser_reglement(
+            entreprise_id=self.company, payment_id="movement-001",
+            invoice_id="invoice-001", invoice_reference="FAC-2026-001",
+            date_ecriture=self.date, devise="XOF", montant=Decimal("25000"),
+            compte_tresorerie_code="5711",
+        )
+        self.assertEqual(entry.pk, repeated.pk)
+        self.assertEqual(entry.total_debit, Decimal("25000"))
+        self.assertEqual(entry.total_credit, Decimal("25000"))
+        lines = list(entry.lignes.select_related("compte").order_by("compte__code"))
+        self.assertEqual(
+            [(line.compte.code, line.debit, line.credit) for line in lines],
+            [
+                ("411", Decimal("0.00"), Decimal("25000.00")),
+                ("5711", Decimal("25000.00"), Decimal("0.00")),
+            ],
+        )
+
+    def test_posts_credit_note_with_reversal_of_sales_and_tax(self):
+        entry = ComptabilisationDocumentService.comptabiliser_avoir(
+            entreprise_id=self.company, credit_note_id="credit-001",
+            reference="AV-2026-001", date_ecriture=self.date, devise="XOF",
+            montant_ttc=Decimal("59000"),
+            lignes=[{
+                "line_type": "classic.service",
+                "designation": "Avoir prestation",
+                "net_excluding_tax": "50000",
+                "tax": "9000",
+                "tax_rate": "18",
+                "metadata": {},
+            }],
+        )
+        self.assertEqual(entry.total_debit, Decimal("59000"))
+        self.assertEqual(entry.total_credit, Decimal("59000"))
+        lines = list(entry.lignes.select_related("compte").order_by("compte__code"))
+        self.assertEqual(
+            [(line.compte.code, line.debit, line.credit) for line in lines],
+            [
+                ("411", Decimal("0.00"), Decimal("59000.00")),
+                ("4431", Decimal("9000.00"), Decimal("0.00")),
+                ("706", Decimal("50000.00"), Decimal("0.00")),
+            ],
+        )
