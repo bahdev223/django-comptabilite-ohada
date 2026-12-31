@@ -152,6 +152,8 @@ class ComptabilisationDocumentService:
                 raise ValidationError(f"Ligne {position} : les montants ne peuvent pas être négatifs.")
             line_type = str(item.get("line_type", "")).strip()
             metadata = item.get("metadata") or {}
+            if not isinstance(metadata, dict):
+                raise ValidationError(f"Métadonnées invalides à la ligne {position}.")
             product_key = str(metadata.get("product_key", "")).strip()
             product_code = (
                 config.comptes_produits.get(product_key)
