@@ -270,7 +270,10 @@ class ComptabilisationDocumentService:
             if tax:
                 tax_code = str(item.get("tax_code", "")).strip()
                 rate = cls._money(item.get("tax_rate", 0))
-                if bool(item.get("tax_deductible", True)):
+                tax_deductible = item.get("tax_deductible", True)
+                if not isinstance(tax_deductible, bool):
+                    raise ValidationError(f"Ligne {position} : tax_deductible doit être un booléen.")
+                if tax_deductible:
                     tax_mapping = config.comptes_tva_deductible or {}
                     tax_account_code = ((tax_mapping.get(tax_code) if tax_code else None)
                                         or tax_mapping.get(str(rate)))
