@@ -8,6 +8,7 @@ class ConfigurationDocumentsComptables(models.Model):
     entreprise_id = models.CharField(max_length=255, unique=True, db_index=True)
     devise = models.CharField(max_length=10, default="XOF")
     journal_ventes_code = models.CharField(max_length=10, default="VN")
+    journal_reglements_code = models.CharField(max_length=10, default="TR")
     compte_client_code = models.CharField(max_length=20)
     compte_produit_defaut_code = models.CharField(max_length=20)
     # Mapping JSON explicite : line_type ou product_key -> compte produit.
