@@ -47,6 +47,42 @@ ConfigurationDocumentsComptables.objects.create(
 - Refuse un exercice fermé ou ne couvrant pas la date.
 - Utilise une référence source déterministe par entreprise et facture.
 
+### Facture fournisseur reçue
+
+`ComptabilisationDocumentService.comptabiliser_facture_fournisseur(...)`
+
+- Débit des comptes d'achats/stock/immobilisations selon la nature et la clé de chaque ligne.
+- Débit du compte de TVA déductible configuré pour chaque code ou taux de TVA.
+- Crédit du compte fournisseur pour le TTC.
+- Utilise le journal d'achats et une référence source idempotente propres à l'entreprise.
+- Refuse une ventilation HT + TVA différente du TTC, un mapping manquant, un exercice fermé ou un compte absent.
+
+Configuration complémentaire dans `ConfigurationDocumentsComptables` :
+
+- `journal_achats_code` : journal d'achats existant.
+- `compte_fournisseur_code` : compte collectif fournisseur configuré dans le plan de l'entreprise.
+- `comptes_achats` : mapping explicite par nature (`stock`, `charge`, `immobilisation`) ou par `nature:accounting_key`.
+- `comptes_tva_deductible` : mapping explicite par code TVA ou taux.
+
+Exemple indicatif — les codes sont à valider dans le plan comptable de l'entreprise :
+
+```python
+config.journal_achats_code = "AC"
+config.compte_fournisseur_code = "401"
+config.comptes_achats = {
+    "stock:matiere-premiere": "<compte-stock-configure>",
+    "charge": "<compte-charge-configure>",
+    "immobilisation": "<compte-immobilisation-configure>",
+}
+config.comptes_tva_deductible = {
+    "TVA18": "<compte-tva-deductible-configure>",
+    "18.00": "<compte-tva-deductible-configure>",
+}
+config.save()
+```
+
+Le connecteur écoute `facture_fournisseur_recue`, signal publié par `django-comptes` après réception de l'événement `supplier_invoice.received` provenant de `django-achats`. Une répétition du webhook est traitée de manière idempotente ; si le contenu comptable diffère pour la même facture source, le service refuse de créer une deuxième écriture.
+
 ### Règlement de facture
 
 `ComptabilisationDocumentService.comptabiliser_reglement(...)`
