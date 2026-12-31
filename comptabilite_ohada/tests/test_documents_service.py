@@ -124,6 +124,7 @@ class ComptabilisationDocumentServiceTest(TestCase):
 
 
     def test_posts_invoice_receipt_to_customer_account_idempotently(self):
+        self._post()
         entry = ComptabilisationDocumentService.comptabiliser_reglement(
             entreprise_id=self.company, payment_id="movement-001",
             invoice_id="invoice-001", invoice_reference="FAC-2026-001",
@@ -149,8 +150,10 @@ class ComptabilisationDocumentServiceTest(TestCase):
         )
 
     def test_posts_credit_note_with_reversal_of_sales_and_tax(self):
+        self._post()
         entry = ComptabilisationDocumentService.comptabiliser_avoir(
             entreprise_id=self.company, credit_note_id="credit-001",
+            invoice_id="invoice-001",
             reference="AV-2026-001", date_ecriture=self.date, devise="XOF",
             montant_ttc=Decimal("59000"),
             lignes=[{
@@ -176,6 +179,13 @@ class ComptabilisationDocumentServiceTest(TestCase):
 
 
     def test_reverses_invoice_settlement_without_reversing_the_sale(self):
+        self._post()
+        ComptabilisationDocumentService.comptabiliser_reglement(
+            entreprise_id=self.company, payment_id="movement-to-reverse",
+            invoice_id="invoice-001", invoice_reference="FAC-2026-001",
+            date_ecriture=self.date, devise="XOF", montant=Decimal("25000"),
+            compte_tresorerie_code="5711",
+        )
         entry = ComptabilisationDocumentService.comptabiliser_annulation_reglement(
             entreprise_id=self.company, reversal_id="reversal-001",
             invoice_reference="FAC-2026-001", date_ecriture=self.date,
