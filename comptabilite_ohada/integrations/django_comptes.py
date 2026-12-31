@@ -37,10 +37,28 @@ def connect():
     def on_mouvement_valide(sender, instance, nature, montant, user, **kwargs):
         """Comptabilise les mouvements génériques, sans requalifier un règlement de facture en vente."""
         if _is_document_invoice_movement(instance):
-            # La facture commerciale doit être comptabilisée une seule fois
-            # à son émission. Son règlement ne constitue pas un produit.
-            # Le connecteur documentaire dédié prendra en charge le couple
-            # facture / règlement avec les comptes tiers configurés.
+            # Le règlement solde le compte client : il ne crée jamais un
+            # second produit. Le service documentaire utilise une référence
+            # déterministe liée au mouvement pour garantir l'idempotence.
+            from comptabilite_ohada.services.documents_service import (
+                ComptabilisationDocumentService,
+            )
+            compte = instance.compte
+            if not compte.compte_comptable_code:
+                raise ValueError(
+                    f"Le compte financier {compte.pk} ne possède pas de code SYSCOHADA."
+                )
+            ComptabilisationDocumentService.comptabiliser_reglement(
+                entreprise_id=instance.entreprise_id,
+                payment_id=str(instance.pk),
+                invoice_id=instance.source_id,
+                invoice_reference=instance.source_reference or instance.reference or instance.libelle,
+                date_ecriture=instance.created_at.date(),
+                devise=compte.devise_id,
+                montant=instance.montant,
+                compte_tresorerie_code=compte.compte_comptable_code,
+                user=user,
+            )
             return
 
         compte = instance.compte
