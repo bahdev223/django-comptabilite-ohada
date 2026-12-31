@@ -94,6 +94,10 @@ Le connecteur écoute `facture_fournisseur_recue`, signal publié par `django-co
 
 Le handler `django-comptes` appelle ce service uniquement pour un mouvement dont la source est `saheldigital_documents / invoice`, et uniquement si l'écriture de facture correspondante existe déjà.
 
+### Règlement d'une facture fournisseur
+
+Le mouvement de règlement issu de l'engagement fournisseur reste traité par le handler de trésorerie générique, avec un mapping explicite dans `COMPTABILITE_OHADA["TRESORERIE"]["MAPPINGS"]`. Pour la source `django-achats:supplier_invoice`, la contrepartie doit être le compte fournisseur configuré dans le plan de l'entreprise (compte collectif ou sous-compte tiers), et le journal doit être un journal de trésorerie approprié. Le mouvement produit alors un débit fournisseur et un crédit du compte financier. Il ne doit pas être imputé une seconde fois en charge ou en stock : ces montants ont déjà été constatés à la réception de la facture.
+
 ### Avoir
 
 `ComptabilisationDocumentService.comptabiliser_avoir(...)`
