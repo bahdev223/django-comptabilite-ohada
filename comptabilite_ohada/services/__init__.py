@@ -1,4 +1,5 @@
 from .ecriture_service import EcritureService
+from .documents_service import ComptabilisationDocumentService
 from .journal_service import JournalService, BalanceService, GrandLivreService
 from .bilan_service import BilanService
 from .exercice_service import ExerciceService, ValidationService
@@ -10,6 +11,7 @@ from .rapprochement_service import RapprochementService
 
 __all__ = [
     "EcritureService",
+    "ComptabilisationDocumentService",
     "JournalService",
     "BalanceService",
     "GrandLivreService",
