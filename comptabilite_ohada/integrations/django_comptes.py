@@ -69,7 +69,7 @@ def connect():
                 payment_id=str(instance.pk),
                 invoice_id=instance.source_id,
                 invoice_reference=instance.source_reference or instance.reference or instance.libelle,
-                date_ecriture=instance.created_at.date(),
+                date_ecriture=instance.date.date(),
                 devise=compte.devise_id,
                 montant=instance.montant,
                 compte_tresorerie_code=compte.compte_comptable_code,
