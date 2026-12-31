@@ -4,12 +4,12 @@ import sys
 from unittest.mock import Mock
 
 from django.dispatch import Signal
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 from comptabilite_ohada.integrations.django_comptes import connect
 
 
-class InvoiceMovementIntegrationTest(SimpleTestCase):
+class InvoiceMovementIntegrationTest(TestCase):
     def setUp(self):
         self.mouvement_valide = Signal()
         self.mouvement_annule = Signal()
