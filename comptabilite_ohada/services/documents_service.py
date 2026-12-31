@@ -270,19 +270,30 @@ class ComptabilisationDocumentService:
             if tax:
                 tax_code = str(item.get("tax_code", "")).strip()
                 rate = cls._money(item.get("tax_rate", 0))
-                tax_mapping = config.comptes_tva_deductible or {}
-                tax_account_code = ((tax_mapping.get(tax_code) if tax_code else None)
-                                    or tax_mapping.get(str(rate)))
-                if not tax_account_code:
-                    raise ValidationError(
-                        f"Ligne {position} : aucun compte de TVA déductible configuré "
-                        f"pour le code {tax_code or '(vide)'} et le taux {rate}."
-                    )
-                tax_account = cls._account(tax_account_code, entreprise_id)
-                expected.append({
-                    "compte": tax_account, "debit": tax, "credit": Decimal("0.00"),
-                    "libelle": f"TVA déductible {reference}"[:200],
-                })
+                if bool(item.get("tax_deductible", True)):
+                    tax_mapping = config.comptes_tva_deductible or {}
+                    tax_account_code = ((tax_mapping.get(tax_code) if tax_code else None)
+                                        or tax_mapping.get(str(rate)))
+                    if not tax_account_code:
+                        raise ValidationError(
+                            f"Ligne {position} : aucun compte de TVA déductible configuré "
+                            f"pour le code {tax_code or '(vide)'} et le taux {rate}."
+                        )
+                    tax_account = cls._account(tax_account_code, entreprise_id)
+                    expected.append({
+                        "compte": tax_account, "debit": tax, "credit": Decimal("0.00"),
+                        "libelle": f"TVA déductible {reference}"[:200],
+                    })
+                else:
+                    # La TVA non récupérable augmente le coût de la nature d’achat.
+                    if not net:
+                        raise ValidationError(
+                            f"Ligne {position} : un montant HT est requis pour imputer la TVA non déductible."
+                        )
+                    expected.append({
+                        "compte": account, "debit": tax, "credit": Decimal("0.00"),
+                        "libelle": f"TVA non déductible - {item.get('designation') or reference}"[:200],
+                    })
             total_net += net
             total_tax += tax
         total_ttc = cls._money(montant_ttc)
