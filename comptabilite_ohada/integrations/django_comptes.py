@@ -35,7 +35,8 @@ def connect():
             transfert_effectue,
         )
         from comptes.signals.tresorerie import (
-            facture_client_emise, facture_fournisseur_recue, transaction_realisee_en_cours,
+            facture_client_emise, facture_fournisseur_recue, facture_fournisseur_annulee,
+            transaction_realisee_en_cours,
         )
     except ImportError:
         return
@@ -154,6 +155,27 @@ def connect():
             devise=str(data.get("currency") or engagement.devise),
             montant_ttc=data.get("total_amount", engagement.montant_total),
             lignes=data.get("lines") or [],
+            user=None,
+        )
+
+    @receiver(
+        facture_fournisseur_annulee,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.facture_fournisseur_annulee",
+    )
+    def on_facture_fournisseur_annulee(
+        sender, payload, engagement, date_annulation, raison, **kwargs
+    ):
+        """Contre-passe la dette fournisseur après validation de l'annulation trésorerie."""
+        data = payload.get("data") or {}
+        from comptabilite_ohada.services.documents_service import (
+            ComptabilisationDocumentService,
+        )
+        ComptabilisationDocumentService.contrepasser_facture_fournisseur(
+            entreprise_id=engagement.entreprise_id,
+            invoice_id=str(data["invoice_id"]),
+            reference=str(data.get("invoice_number") or engagement.source_reference),
+            date_ecriture=date_annulation,
             user=None,
         )
 
