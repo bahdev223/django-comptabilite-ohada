@@ -110,3 +110,38 @@ ne sont volontairement pas transformés par le handler générique en vente au c
 Le connecteur documentaire doit donc fournir les comptes de tiers, de produits et de TVA nécessaires à l'écriture d'émission, puis le compte client et le compte de trésorerie nécessaires à l'écriture de règlement. Tant que cette configuration n'est pas fournie, le moteur préfère ne pas créer d'écriture erronée plutôt que d'inventer une imputation.
 
 Les handlers de signaux sont enregistrés avec `weak=False` et des identifiants stables afin de rester connectés après l'initialisation de l'application.
+
+## Intégration des engagements de trésorerie
+
+Les règlements liés à un `EngagementTresorerie` sont reçus via le signal synchrone `transaction_realisee_en_cours`. Ils ne passent pas par le handler générique vente/charge : le moteur doit disposer d'une imputation explicite et validée, faute de quoi le règlement est annulé.
+
+Configuration minimale dans `settings.py` :
+
+```python
+COMPTABILITE_OHADA = {
+    "COMPTES_INTEGRATION_ENABLED": True,
+    "TRESORERIE": {
+        "AVANCES": {
+            "CLIENTS": "4191",
+            "FOURNISSEURS": "4091",
+        },
+        "JOURNAL_BANQUE": "BQ",
+        "MAPPINGS": {
+            # clé précise : source_system:source_type:code_categorie
+            "paie:bulletin:CAT_SALAIRES": {
+                "COMPTE_CONTREPARTIE": "421",
+                "JOURNAL": "PA",
+            },
+            # ou code catégorie seul si la règle est réellement non ambiguë
+            "CAT_LOYER": {
+                "COMPTE_CONTREPARTIE": "613",
+                "JOURNAL": "BQ",
+            },
+        },
+    },
+}
+```
+
+Les codes ci-dessus sont des exemples de configuration, pas des imputations universelles. Ils doivent correspondre aux comptes mouvementables et journaux configurés pour chaque entreprise. Une facture client déjà comptabilisée via `saheldigital_documents` est réglée par le service documentaire existant (débit trésorerie / crédit client). Les règlements fournisseurs déjà facturés doivent être mappés explicitement vers le compte fournisseur, jamais vers une charge une seconde fois.
+
+L'annulation d'un règlement d'engagement contre-passe l'écriture d'origine dans la transaction d'annulation financière.

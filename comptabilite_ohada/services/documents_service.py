@@ -210,6 +210,180 @@ class ComptabilisationDocumentService:
 
     @classmethod
     @transaction.atomic
+    def comptabiliser_facture_fournisseur(
+        cls, *, entreprise_id: str, invoice_id: str, reference: str,
+        date_ecriture: date, devise: str, montant_ttc: Decimal,
+        lignes: list[dict], user=None,
+    ) -> EcritureComptable:
+        """Débit achats/stock/immobilisations et TVA déductible ; crédit fournisseur."""
+        entreprise_id = str(entreprise_id or "").strip()
+        if not entreprise_id or not invoice_id or not reference:
+            raise ValidationError("Entreprise, identifiant et référence de facture fournisseur obligatoires.")
+        if not isinstance(lignes, list) or not lignes:
+            raise ValidationError("La facture fournisseur doit contenir des lignes détaillées.")
+        config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, actif=True
+        ).first()
+        if config is None:
+            raise ValidationError(
+                f"Aucune configuration documentaire active pour l'entreprise {entreprise_id}."
+            )
+        if config.devise != devise:
+            raise ValidationError("La devise de la facture fournisseur ne correspond pas à la configuration.")
+        if not config.compte_fournisseur_code:
+            raise ValidationError("Le compte fournisseur collectif doit être configuré.")
+        supplier = cls._account(config.compte_fournisseur_code, entreprise_id)
+        journal = cls._journal(config.journal_achats_code, entreprise_id)
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        expected = [{
+            "compte": supplier, "debit": Decimal("0.00"),
+            "credit": cls._money(montant_ttc),
+            "libelle": f"Fournisseur - facture {reference}"[:200],
+        }]
+        total_net = Decimal("0.00")
+        total_tax = Decimal("0.00")
+        for position, item in enumerate(lignes, start=1):
+            if not isinstance(item, dict):
+                raise ValidationError(f"Ligne fournisseur {position} invalide.")
+            nature = str(item.get("accounting_nature", "")).strip().lower()
+            key = str(item.get("accounting_key", "")).strip()
+            net = cls._money(item.get("net_amount"))
+            tax = cls._money(item.get("tax_amount"))
+            if nature not in {"stock", "charge", "immobilisation"}:
+                raise ValidationError(f"Ligne {position} : nature comptable fournisseur inconnue.")
+            if net < 0 or tax < 0:
+                raise ValidationError(f"Ligne {position} : montant négatif interdit.")
+            mapping = config.comptes_achats or {}
+            account_code = ((mapping.get(f"{nature}:{key}") if key else None)
+                            or mapping.get(nature))
+            if net and not account_code:
+                raise ValidationError(
+                    f"Ligne {position} : aucun compte d'achat configuré pour {nature}"
+                    + (f" / {key}" if key else "") + "."
+                )
+            if net:
+                account = cls._account(account_code, entreprise_id)
+                expected.append({
+                    "compte": account, "debit": net, "credit": Decimal("0.00"),
+                    "libelle": str(item.get("designation") or reference)[:200],
+                })
+            if tax:
+                tax_code = str(item.get("tax_code", "")).strip()
+                rate = cls._money(item.get("tax_rate", 0))
+                tax_deductible = item.get("tax_deductible", True)
+                if not isinstance(tax_deductible, bool):
+                    raise ValidationError(f"Ligne {position} : tax_deductible doit être un booléen.")
+                if tax_deductible:
+                    tax_mapping = config.comptes_tva_deductible or {}
+                    tax_account_code = ((tax_mapping.get(tax_code) if tax_code else None)
+                                        or tax_mapping.get(str(rate)))
+                    if not tax_account_code:
+                        raise ValidationError(
+                            f"Ligne {position} : aucun compte de TVA déductible configuré "
+                            f"pour le code {tax_code or '(vide)'} et le taux {rate}."
+                        )
+                    tax_account = cls._account(tax_account_code, entreprise_id)
+                    expected.append({
+                        "compte": tax_account, "debit": tax, "credit": Decimal("0.00"),
+                        "libelle": f"TVA déductible {reference}"[:200],
+                    })
+                else:
+                    # La TVA non récupérable augmente le coût de la nature d’achat.
+                    if not net:
+                        raise ValidationError(
+                            f"Ligne {position} : un montant HT est requis pour imputer la TVA non déductible."
+                        )
+                    expected.append({
+                        "compte": account, "debit": tax, "credit": Decimal("0.00"),
+                        "libelle": f"TVA non déductible - {item.get('designation') or reference}"[:200],
+                    })
+            total_net += net
+            total_tax += tax
+        total_ttc = cls._money(montant_ttc)
+        if cls._money(total_net + total_tax) != total_ttc:
+            raise ValidationError("La ventilation HT/TVA fournisseur ne correspond pas au TTC.")
+        if total_ttc <= 0:
+            raise ValidationError("Une facture fournisseur nulle ou négative ne peut pas être comptabilisée.")
+        debit = sum((line["debit"] for line in expected), Decimal("0.00"))
+        credit = sum((line["credit"] for line in expected), Decimal("0.00"))
+        if debit != credit:
+            raise ValidationError(f"Écriture fournisseur déséquilibrée : débit {debit}, crédit {credit}.")
+        digest = sha256(
+            f"{entreprise_id}:supplier-invoice:{invoice_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        operation_reference = f"SDD-ACH-{digest}"
+        libelle = f"Facture fournisseur {reference}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=operation_reference
+        ).first()
+        if existing is not None:
+            cls._assert_same_existing(existing, expected, date_ecriture, libelle)
+            return existing
+        return EcritureService.creer_ecriture(
+            reference=operation_reference, date_ecriture=date_ecriture,
+            libelle=libelle, journal=journal, lignes=expected,
+            exercice=exercise, user=user, entreprise_id=entreprise_id,
+            piece=reference[:50],
+        )
+
+    @classmethod
+    @transaction.atomic
+    def contrepasser_facture_fournisseur(
+        cls, *, entreprise_id: str, invoice_id: str, reference: str,
+        date_ecriture: date, user=None,
+    ) -> EcritureComptable:
+        """Contre-passe l'écriture fournisseur d'origine sans la supprimer."""
+        entreprise_id = str(entreprise_id or "").strip()
+        if not entreprise_id or not invoice_id or not reference:
+            raise ValidationError("Entreprise, facture fournisseur et référence sont obligatoires.")
+        digest = sha256(
+            f"{entreprise_id}:supplier-invoice:{invoice_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        original_reference = f"SDD-ACH-{digest}"
+        original = EcritureComptable.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, reference=original_reference
+        ).prefetch_related("lignes").first()
+        if original is None:
+            raise ValidationError(
+                "Écriture fournisseur d'origine introuvable : contrepassation impossible."
+            )
+        reversal_digest = sha256(
+            f"{entreprise_id}:supplier-invoice-reversal:{invoice_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        reversal_reference = f"SDD-ANF-{reversal_digest}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=reversal_reference
+        ).first()
+        if existing is not None:
+            return existing
+
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        original_lines = list(original.lignes.select_related("compte").all())
+        if not original_lines:
+            raise ValidationError("L'écriture fournisseur d'origine ne contient aucune ligne.")
+        reversal_lines = [
+            {
+                "compte": line.compte,
+                "debit": Decimal(line.credit),
+                "credit": Decimal(line.debit),
+                "libelle": f"Contrepassation facture fournisseur {reference}"[:200],
+            }
+            for line in original_lines
+        ]
+        return EcritureService.creer_ecriture(
+            reference=reversal_reference,
+            date_ecriture=date_ecriture,
+            libelle=f"Annulation facture fournisseur {reference}"[:255],
+            journal=original.journal,
+            lignes=reversal_lines,
+            exercice=exercise,
+            user=user,
+            entreprise_id=entreprise_id,
+            piece=reference[:50],
+        )
+
+    @classmethod
+    @transaction.atomic
     def comptabiliser_reglement(
         cls, *, entreprise_id: str, payment_id: str, invoice_id: str,
         invoice_reference: str, date_ecriture: date, devise: str,
@@ -412,4 +586,118 @@ class ComptabilisationDocumentService:
             libelle=libelle, journal=journal, lignes=lines,
             exercice=exercise, user=user, entreprise_id=entreprise_id,
             piece=invoice_reference[:50],
+        )
+
+    @classmethod
+    @transaction.atomic
+    def comptabiliser_avoir_fournisseur(
+        cls, *, entreprise_id: str, credit_note_id: str, invoice_id: str,
+        reference: str, date_ecriture: date, devise: str, montant_ttc: Decimal,
+        lignes: list[dict], user=None,
+    ) -> EcritureComptable:
+        """Debit supplier and credit the original purchase/VAT allocations."""
+        entreprise_id = str(entreprise_id or "").strip()
+        if not entreprise_id or not credit_note_id or not invoice_id or not reference:
+            raise ValidationError("Entreprise, facture source et référence d'avoir sont obligatoires.")
+        invoice_digest = sha256(
+            f"{entreprise_id}:supplier-invoice:{invoice_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        invoice_reference = f"SDD-ACH-{invoice_digest}"
+        if not EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=invoice_reference
+        ).exists():
+            raise ValidationError("L'avoir ne peut pas être comptabilisé avant la facture fournisseur d'origine.")
+
+        config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, actif=True
+        ).first()
+        if config is None:
+            raise ValidationError(f"Aucune configuration documentaire active pour {entreprise_id}.")
+        if config.devise != devise:
+            raise ValidationError("La devise de l'avoir ne correspond pas à la configuration comptable.")
+        if not config.compte_fournisseur_code:
+            raise ValidationError("Le compte fournisseur collectif doit être configuré.")
+        supplier = cls._account(config.compte_fournisseur_code, entreprise_id)
+        journal = cls._journal(config.journal_achats_code, entreprise_id)
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        amount = cls._money(montant_ttc)
+        if amount <= 0 or not lignes:
+            raise ValidationError("L'avoir fournisseur doit avoir un montant positif et des lignes.")
+
+        expected = [{
+            "compte": supplier, "debit": amount, "credit": Decimal("0.00"),
+            "libelle": f"Avoir fournisseur {reference}"[:200],
+        }]
+        total_net = Decimal("0.00")
+        total_tax = Decimal("0.00")
+        for position, item in enumerate(lignes, start=1):
+            if not isinstance(item, dict):
+                raise ValidationError(f"Ligne d'avoir fournisseur {position} invalide.")
+            nature = str(item.get("accounting_nature") or "").strip().lower()
+            key = str(item.get("accounting_key") or "").strip()
+            net = cls._money(item.get("net_amount"))
+            tax = cls._money(item.get("tax_amount"))
+            deductible = item.get("tax_deductible", True)
+            if nature not in {"stock", "charge", "immobilisation"}:
+                raise ValidationError(f"Ligne {position} : nature comptable fournisseur inconnue.")
+            if net < 0 or tax < 0 or not isinstance(deductible, bool):
+                raise ValidationError(f"Ligne {position} : montants ou déductibilité invalides.")
+            mapping = config.comptes_achats or {}
+            account_code = ((mapping.get(f"{nature}:{key}") if key else None)
+                            or mapping.get(nature))
+            if not account_code and (net or (tax and not deductible)):
+                raise ValidationError(
+                    f"Ligne {position} : aucun compte d'achat configuré pour {nature}"
+                    + (f" / {key}" if key else "") + "."
+                )
+            purchase_account = cls._account(account_code, entreprise_id) if account_code else None
+            if net:
+                expected.append({
+                    "compte": purchase_account, "debit": Decimal("0.00"), "credit": net,
+                    "libelle": f"Avoir {reference} - {item.get('designation') or nature}"[:200],
+                })
+            if tax:
+                if deductible:
+                    tax_code = str(item.get("tax_code") or "").strip()
+                    rate = cls._money(item.get("tax_rate", 0))
+                    tax_mapping = config.comptes_tva_deductible or {}
+                    tax_account_code = ((tax_mapping.get(tax_code) if tax_code else None)
+                                        or tax_mapping.get(str(rate)))
+                    if not tax_account_code:
+                        raise ValidationError(
+                            f"Ligne {position} : aucun compte de TVA déductible configuré pour l'avoir."
+                        )
+                    tax_account = cls._account(tax_account_code, entreprise_id)
+                    expected.append({
+                        "compte": tax_account, "debit": Decimal("0.00"), "credit": tax,
+                        "libelle": f"TVA déductible - avoir {reference}"[:200],
+                    })
+                else:
+                    if purchase_account is None:
+                        raise ValidationError(f"Ligne {position} : compte d'achat requis pour la TVA non déductible.")
+                    expected.append({
+                        "compte": purchase_account, "debit": Decimal("0.00"), "credit": tax,
+                        "libelle": f"TVA non déductible - avoir {reference}"[:200],
+                    })
+            total_net += net
+            total_tax += tax
+
+        if cls._money(total_net + total_tax) != amount:
+            raise ValidationError("La ventilation HT/TVA de l'avoir ne correspond pas à son TTC.")
+        digest = sha256(
+            f"{entreprise_id}:supplier-credit-note:{credit_note_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        operation_reference = f"SDD-AVA-{digest}"
+        libelle = f"Avoir fournisseur {reference}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=operation_reference
+        ).first()
+        if existing is not None:
+            cls._assert_same_existing(existing, expected, date_ecriture, libelle)
+            return existing
+        return EcritureService.creer_ecriture(
+            reference=operation_reference, date_ecriture=date_ecriture,
+            libelle=libelle, journal=journal, lignes=expected,
+            exercice=exercise, user=user, entreprise_id=entreprise_id,
+            piece=reference[:50],
         )

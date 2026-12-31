@@ -13,6 +13,7 @@ class InvoiceMovementIntegrationTest(TestCase):
     def setUp(self):
         self.mouvement_valide = Signal()
         self.mouvement_annule = Signal()
+        self.mouvement_annulation_en_cours = Signal()
         self.transfert_effectue = Signal()
 
         comptes = ModuleType("comptes")
@@ -20,6 +21,7 @@ class InvoiceMovementIntegrationTest(TestCase):
         mouvement = ModuleType("comptes.signals.mouvement")
         mouvement.mouvement_valide = self.mouvement_valide
         mouvement.mouvement_annule = self.mouvement_annule
+        mouvement.mouvement_annulation_en_cours = self.mouvement_annulation_en_cours
         mouvement.transfert_effectue = self.transfert_effectue
         comptes.signals = signals
         signals.mouvement = mouvement
@@ -89,6 +91,66 @@ class InvoiceMovementIntegrationTest(TestCase):
             montant=Decimal("25000"),
             libelle="Vente comptoir",
             compte_produit_code="706",
+            user=None,
+        )
+
+    def test_document_payment_reversal_is_posted_on_pre_commit_signal(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+
+        from comptabilite_ohada.models import EcritureComptable
+        from comptabilite_ohada.services.documents_service import (
+            ComptabilisationDocumentService,
+        )
+
+        movement = SimpleNamespace(
+            source_system="saheldigital_documents",
+            source_type="invoice",
+            entreprise_id="company-1",
+            source_id="invoice-001",
+            source_reference="FAC-001",
+            reference="PAY-001",
+            libelle="Règlement facture FAC-001",
+            pk=1003,
+            montant=Decimal("25000.00"),
+            date=datetime(2026, 12, 30, tzinfo=timezone.utc),
+            compte=SimpleNamespace(
+                compte_comptable_code="5711",
+                devise_id="XOF",
+            ),
+        )
+        reversal = SimpleNamespace(
+            pk=2003,
+            date=datetime(2026, 12, 30, tzinfo=timezone.utc),
+        )
+
+        with (
+            patch.object(
+                EcritureComptable.objects,
+                "filter",
+                return_value=SimpleNamespace(exists=lambda: True),
+            ),
+            patch.object(
+                ComptabilisationDocumentService,
+                "comptabiliser_annulation_reglement",
+            ) as post_reversal,
+        ):
+            self.mouvement_annulation_en_cours.send(
+                sender=object,
+                instance=movement,
+                annulation=reversal,
+                user=None,
+            )
+
+        post_reversal.assert_called_once_with(
+            entreprise_id="company-1",
+            reversal_id="2003",
+            payment_id="1003",
+            invoice_reference="FAC-001",
+            date_ecriture=reversal.date.date(),
+            devise="XOF",
+            montant=Decimal("25000.00"),
+            compte_tresorerie_code="5711",
             user=None,
         )
 

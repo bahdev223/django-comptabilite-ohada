@@ -47,6 +47,42 @@ ConfigurationDocumentsComptables.objects.create(
 - Refuse un exercice fermé ou ne couvrant pas la date.
 - Utilise une référence source déterministe par entreprise et facture.
 
+### Facture fournisseur reçue
+
+`ComptabilisationDocumentService.comptabiliser_facture_fournisseur(...)`
+
+- Débit des comptes d'achats/stock/immobilisations selon la nature et la clé de chaque ligne.
+- Débit du compte de TVA déductible configuré pour chaque code ou taux lorsque `tax_deductible=true`. Si `tax_deductible=false`, la TVA non récupérable augmente le coût du compte associé à la nature de la ligne.
+- Crédit du compte fournisseur pour le TTC.
+- Utilise le journal d'achats et une référence source idempotente propres à l'entreprise.
+- Refuse une ventilation HT + TVA différente du TTC, un mapping manquant, un exercice fermé ou un compte absent.
+
+Configuration complémentaire dans `ConfigurationDocumentsComptables` :
+
+- `journal_achats_code` : journal d'achats existant.
+- `compte_fournisseur_code` : compte collectif fournisseur configuré dans le plan de l'entreprise.
+- `comptes_achats` : mapping explicite par nature (`stock`, `charge`, `immobilisation`) ou par `nature:accounting_key`.
+- `comptes_tva_deductible` : mapping explicite par code TVA ou taux, utilisé uniquement pour les lignes avec TVA récupérable.
+
+Exemple indicatif — les codes sont à valider dans le plan comptable de l'entreprise :
+
+```python
+config.journal_achats_code = "AC"
+config.compte_fournisseur_code = "401"
+config.comptes_achats = {
+    "stock:matiere-premiere": "<compte-stock-configure>",
+    "charge": "<compte-charge-configure>",
+    "immobilisation": "<compte-immobilisation-configure>",
+}
+config.comptes_tva_deductible = {
+    "TVA18": "<compte-tva-deductible-configure>",
+    "18.00": "<compte-tva-deductible-configure>",
+}
+config.save()
+```
+
+Le connecteur écoute `facture_fournisseur_recue`, signal publié par `django-comptes` après réception de l'événement `supplier_invoice.received` provenant de `django-achats`. Une répétition du webhook est traitée de manière idempotente ; si le contenu comptable diffère pour la même facture source, le service refuse de créer une deuxième écriture.
+
 ### Règlement de facture
 
 `ComptabilisationDocumentService.comptabiliser_reglement(...)`
@@ -57,6 +93,10 @@ ConfigurationDocumentsComptables.objects.create(
 - Ne crédite jamais un compte de produit.
 
 Le handler `django-comptes` appelle ce service uniquement pour un mouvement dont la source est `saheldigital_documents / invoice`, et uniquement si l'écriture de facture correspondante existe déjà.
+
+### Règlement d'une facture fournisseur
+
+Le mouvement de règlement issu de l'engagement fournisseur reste traité par le handler de trésorerie générique, avec un mapping explicite dans `COMPTABILITE_OHADA["TRESORERIE"]["MAPPINGS"]`. Pour la source `django-achats:supplier_invoice`, la contrepartie doit être le compte fournisseur configuré dans le plan de l'entreprise (compte collectif ou sous-compte tiers), et le journal doit être un journal de trésorerie approprié. Le mouvement produit alors un débit fournisseur et un crédit du compte financier. Il ne doit pas être imputé une seconde fois en charge ou en stock : ces montants ont déjà été constatés à la réception de la facture.
 
 ### Avoir
 
