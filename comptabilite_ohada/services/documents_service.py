@@ -154,8 +154,7 @@ class ComptabilisationDocumentService:
             metadata = item.get("metadata") or {}
             product_key = str(metadata.get("product_key", "")).strip()
             product_code = (
-                metadata.get("account_code")
-                or config.comptes_produits.get(product_key)
+                config.comptes_produits.get(product_key)
                 or config.comptes_produits.get(line_type)
                 or config.compte_produit_defaut_code
             )
