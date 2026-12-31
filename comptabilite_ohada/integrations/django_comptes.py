@@ -10,6 +10,8 @@ jamais comme une nouvelle vente au compte 706.
 
 from hashlib import sha256
 
+from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.dispatch import receiver
 
 
@@ -20,6 +22,10 @@ def _is_document_invoice_movement(instance):
     )
 
 
+def _is_treasury_engagement_movement(instance):
+    return getattr(instance, "source_type", "") == "engagement_tresorerie"
+
+
 def connect():
     """Connecte les handlers aux signaux de django-comptes."""
     try:
@@ -27,6 +33,7 @@ def connect():
             mouvement_valide, mouvement_annule, mouvement_annulation_en_cours,
             transfert_effectue,
         )
+        from comptes.signals.tresorerie import transaction_realisee_en_cours
     except ImportError:
         return
 
@@ -39,6 +46,8 @@ def connect():
     )
     def on_mouvement_valide(sender, instance, nature, montant, user, **kwargs):
         """Comptabilise les mouvements génériques, sans requalifier un règlement de facture en vente."""
+        if _is_treasury_engagement_movement(instance):
+            return
         if _is_document_invoice_movement(instance):
             # Le règlement solde le compte client : il ne crée jamais un
             # second produit. Le service documentaire utilise une référence
@@ -97,6 +106,130 @@ def connect():
                 compte_charge_code="658",
                 user=user,
             )
+
+
+    @receiver(
+        transaction_realisee_en_cours,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.transaction_realisee_en_cours",
+    )
+    def on_transaction_realisee_en_cours(
+        sender, payload, mouvement, engagement, echeance, **kwargs
+    ):
+        """Poste le règlement avec une imputation SYSCOHADA explicitement configurée."""
+        from comptabilite_ohada.models import (
+            CompteComptable, EcritureComptable, ExerciceComptable, JournalComptable,
+        )
+        from comptabilite_ohada.services.ecriture_service import EcritureService
+
+        data = payload.get("data") or {}
+        entreprise_id = str(payload.get("entreprise_id") or "")
+        config = (getattr(settings, "COMPTABILITE_OHADA", {}) or {}).get("TRESORERIE", {})
+        if not entreprise_id:
+            raise ValidationError("Entreprise absente de l'événement de trésorerie.")
+
+        treasury_code = mouvement.compte.compte_comptable_code
+        if not treasury_code:
+            raise ValidationError("Le compte financier doit être associé à un compte SYSCOHADA.")
+
+        if (
+            engagement.facture_emise
+            and engagement.source_system == "saheldigital_documents"
+            and engagement.source_type == "invoice"
+            and engagement.sens == "ENTREE"
+        ):
+            from comptabilite_ohada.services.documents_service import (
+                ComptabilisationDocumentService,
+            )
+            ComptabilisationDocumentService.comptabiliser_reglement(
+                entreprise_id=entreprise_id,
+                payment_id=str(mouvement.pk),
+                invoice_id=engagement.source_id,
+                invoice_reference=engagement.source_reference or mouvement.reference or mouvement.libelle,
+                date_ecriture=mouvement.date.date(),
+                devise=engagement.devise,
+                montant=mouvement.montant,
+                compte_tresorerie_code=treasury_code,
+                user=mouvement.created_by,
+            )
+            return
+
+        advances = config.get("AVANCES", {})
+        if not engagement.facture_emise and data.get("nature_reglement") == "ACOMPTE":
+            counterparty_code = (
+                advances.get("CLIENTS") if engagement.sens == "ENTREE"
+                else advances.get("FOURNISSEURS")
+            )
+            if not counterparty_code:
+                raise ValidationError(
+                    "Configurez TRESORERIE.AVANCES pour les acomptes clients et fournisseurs."
+                )
+            journal_code = config.get("JOURNAL_BANQUE", "BQ")
+        else:
+            mappings = config.get("MAPPINGS", {})
+            category_code = engagement.categorie.code if engagement.categorie_id else ""
+            mapping_key = ":".join(filter(None, [
+                engagement.source_system, engagement.source_type, category_code,
+            ]))
+            mapping = mappings.get(mapping_key) or mappings.get(category_code)
+            if not mapping or not mapping.get("COMPTE_CONTREPARTIE"):
+                raise ValidationError(
+                    f"Aucune imputation SYSCOHADA configurée pour le flux {mapping_key or 'sans catégorie'}."
+                )
+            counterparty_code = mapping["COMPTE_CONTREPARTIE"]
+            journal_code = mapping.get("JOURNAL", config.get("JOURNAL_BANQUE", "BQ"))
+
+        treasury = CompteComptable.objects.filter(
+            entreprise_id=entreprise_id, code=treasury_code,
+            actif=True, est_mouvement=True,
+        ).first()
+        counterparty = CompteComptable.objects.filter(
+            entreprise_id=entreprise_id, code=str(counterparty_code),
+            actif=True, est_mouvement=True,
+        ).first()
+        journal = JournalComptable.objects.filter(
+            entreprise_id=entreprise_id, code=journal_code, actif=True,
+        ).first()
+        exercise = ExerciceComptable.objects.filter(
+            entreprise_id=entreprise_id,
+            date_debut__lte=mouvement.date.date(),
+            date_fin__gte=mouvement.date.date(),
+            cloture=False,
+        ).first()
+        if not treasury or not counterparty or not journal or not exercise:
+            raise ValidationError(
+                "Configuration comptable incomplète : compte de trésorerie, contrepartie, "
+                "journal ou exercice ouvert introuvable."
+            )
+
+        amount = mouvement.montant
+        if engagement.sens == "ENTREE":
+            lines = [
+                {"compte": treasury, "debit": amount, "credit": 0, "libelle": mouvement.libelle},
+                {"compte": counterparty, "debit": 0, "credit": amount, "libelle": mouvement.libelle},
+            ]
+        else:
+            lines = [
+                {"compte": counterparty, "debit": amount, "credit": 0, "libelle": mouvement.libelle},
+                {"compte": treasury, "debit": 0, "credit": amount, "libelle": mouvement.libelle},
+            ]
+        reference = f"TRE-{str(mouvement.pk).replace('-', '')[:32]}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=reference
+        ).first()
+        if existing:
+            return
+        EcritureService.creer_ecriture(
+            reference=reference,
+            date_ecriture=mouvement.date.date(),
+            libelle=mouvement.libelle,
+            journal=journal,
+            lignes=lines,
+            exercice=exercise,
+            user=mouvement.created_by,
+            entreprise_id=entreprise_id,
+            piece=(engagement.source_reference or mouvement.reference or "")[:50],
+        )
 
     @receiver(
         transfert_effectue,
