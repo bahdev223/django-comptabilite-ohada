@@ -587,3 +587,117 @@ class ComptabilisationDocumentService:
             exercice=exercise, user=user, entreprise_id=entreprise_id,
             piece=invoice_reference[:50],
         )
+
+    @classmethod
+    @transaction.atomic
+    def comptabiliser_avoir_fournisseur(
+        cls, *, entreprise_id: str, credit_note_id: str, invoice_id: str,
+        reference: str, date_ecriture: date, devise: str, montant_ttc: Decimal,
+        lignes: list[dict], user=None,
+    ) -> EcritureComptable:
+        """Debit supplier and credit the original purchase/VAT allocations."""
+        entreprise_id = str(entreprise_id or "").strip()
+        if not entreprise_id or not credit_note_id or not invoice_id or not reference:
+            raise ValidationError("Entreprise, facture source et référence d'avoir sont obligatoires.")
+        invoice_digest = sha256(
+            f"{entreprise_id}:supplier-invoice:{invoice_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        invoice_reference = f"SDD-ACH-{invoice_digest}"
+        if not EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=invoice_reference
+        ).exists():
+            raise ValidationError("L'avoir ne peut pas être comptabilisé avant la facture fournisseur d'origine.")
+
+        config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, actif=True
+        ).first()
+        if config is None:
+            raise ValidationError(f"Aucune configuration documentaire active pour {entreprise_id}.")
+        if config.devise != devise:
+            raise ValidationError("La devise de l'avoir ne correspond pas à la configuration comptable.")
+        if not config.compte_fournisseur_code:
+            raise ValidationError("Le compte fournisseur collectif doit être configuré.")
+        supplier = cls._account(config.compte_fournisseur_code, entreprise_id)
+        journal = cls._journal(config.journal_achats_code, entreprise_id)
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        amount = cls._money(montant_ttc)
+        if amount <= 0 or not lignes:
+            raise ValidationError("L'avoir fournisseur doit avoir un montant positif et des lignes.")
+
+        expected = [{
+            "compte": supplier, "debit": amount, "credit": Decimal("0.00"),
+            "libelle": f"Avoir fournisseur {reference}"[:200],
+        }]
+        total_net = Decimal("0.00")
+        total_tax = Decimal("0.00")
+        for position, item in enumerate(lignes, start=1):
+            if not isinstance(item, dict):
+                raise ValidationError(f"Ligne d'avoir fournisseur {position} invalide.")
+            nature = str(item.get("accounting_nature") or "").strip().lower()
+            key = str(item.get("accounting_key") or "").strip()
+            net = cls._money(item.get("net_amount"))
+            tax = cls._money(item.get("tax_amount"))
+            deductible = item.get("tax_deductible", True)
+            if nature not in {"stock", "charge", "immobilisation"}:
+                raise ValidationError(f"Ligne {position} : nature comptable fournisseur inconnue.")
+            if net < 0 or tax < 0 or not isinstance(deductible, bool):
+                raise ValidationError(f"Ligne {position} : montants ou déductibilité invalides.")
+            mapping = config.comptes_achats or {}
+            account_code = ((mapping.get(f"{nature}:{key}") if key else None)
+                            or mapping.get(nature))
+            if not account_code and (net or (tax and not deductible)):
+                raise ValidationError(
+                    f"Ligne {position} : aucun compte d'achat configuré pour {nature}"
+                    + (f" / {key}" if key else "") + "."
+                )
+            purchase_account = cls._account(account_code, entreprise_id) if account_code else None
+            if net:
+                expected.append({
+                    "compte": purchase_account, "debit": Decimal("0.00"), "credit": net,
+                    "libelle": f"Avoir {reference} - {item.get('designation') or nature}"[:200],
+                })
+            if tax:
+                if deductible:
+                    tax_code = str(item.get("tax_code") or "").strip()
+                    rate = cls._money(item.get("tax_rate", 0))
+                    tax_mapping = config.comptes_tva_deductible or {}
+                    tax_account_code = ((tax_mapping.get(tax_code) if tax_code else None)
+                                        or tax_mapping.get(str(rate)))
+                    if not tax_account_code:
+                        raise ValidationError(
+                            f"Ligne {position} : aucun compte de TVA déductible configuré pour l'avoir."
+                        )
+                    tax_account = cls._account(tax_account_code, entreprise_id)
+                    expected.append({
+                        "compte": tax_account, "debit": Decimal("0.00"), "credit": tax,
+                        "libelle": f"TVA déductible - avoir {reference}"[:200],
+                    })
+                else:
+                    if purchase_account is None:
+                        raise ValidationError(f"Ligne {position} : compte d'achat requis pour la TVA non déductible.")
+                    expected.append({
+                        "compte": purchase_account, "debit": Decimal("0.00"), "credit": tax,
+                        "libelle": f"TVA non déductible - avoir {reference}"[:200],
+                    })
+            total_net += net
+            total_tax += tax
+
+        if cls._money(total_net + total_tax) != amount:
+            raise ValidationError("La ventilation HT/TVA de l'avoir ne correspond pas à son TTC.")
+        digest = sha256(
+            f"{entreprise_id}:supplier-credit-note:{credit_note_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        operation_reference = f"SDD-AVA-{digest}"
+        libelle = f"Avoir fournisseur {reference}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=operation_reference
+        ).first()
+        if existing is not None:
+            cls._assert_same_existing(existing, expected, date_ecriture, libelle)
+            return existing
+        return EcritureService.creer_ecriture(
+            reference=operation_reference, date_ecriture=date_ecriture,
+            libelle=libelle, journal=journal, lignes=expected,
+            exercice=exercise, user=user, entreprise_id=entreprise_id,
+            piece=reference[:50],
+        )
