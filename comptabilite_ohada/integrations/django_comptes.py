@@ -34,7 +34,7 @@ def connect():
             mouvement_valide, mouvement_annule, mouvement_annulation_en_cours,
             transfert_effectue,
         )
-        from comptes.signals.tresorerie import transaction_realisee_en_cours
+        from comptes.signals.tresorerie import facture_client_emise, transaction_realisee_en_cours
     except ImportError:
         return
 
@@ -110,6 +110,29 @@ def connect():
 
 
     @receiver(
+        facture_client_emise,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.facture_client_emise",
+    )
+    def on_facture_client_emise(sender, payload, engagement, **kwargs):
+        """Comptabilise la facture client émise depuis le module de facturation."""
+        data = payload.get("data") or {}
+        from comptabilite_ohada.services.documents_service import (
+            ComptabilisationDocumentService,
+        )
+        operation_date = date.fromisoformat(data["date_emission"])
+        ComptabilisationDocumentService.comptabiliser_facture(
+            entreprise_id=engagement.entreprise_id,
+            invoice_id=engagement.source_id,
+            reference=engagement.source_reference,
+            date_ecriture=operation_date,
+            devise=engagement.devise,
+            montant_ttc=data.get("montant_ttc", engagement.montant_total),
+            lignes=data.get("lignes") or [],
+            user=None,
+        )
+
+    @receiver(
         transaction_realisee_en_cours,
         weak=False,
         dispatch_uid="comptabilite_ohada.django_comptes.transaction_realisee_en_cours",
@@ -136,7 +159,7 @@ def connect():
 
         if (
             engagement.facture_emise
-            and engagement.source_system == "saheldigital_documents"
+            and engagement.source_system in ("saheldigital_documents", "saheldigital-facturation")
             and engagement.source_type == "invoice"
             and engagement.sens == "ENTREE"
         ):
