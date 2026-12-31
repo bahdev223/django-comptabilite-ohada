@@ -203,3 +203,38 @@ class ComptabilisationDocumentServiceTest(TestCase):
                 ("5711", Decimal("0.00"), Decimal("25000.00")),
             ],
         )
+
+
+    def test_rejects_global_account_instead_of_crossing_company_scope(self):
+        self.client_account.entreprise_id = ""
+        self.client_account.save(update_fields=["entreprise_id"])
+        with self.assertRaises(ValidationError):
+            self._post()
+        self.assertEqual(EcritureComptable.objects.count(), 0)
+
+    def test_rejects_settlement_without_source_invoice_entry(self):
+        with self.assertRaises(ValidationError):
+            ComptabilisationDocumentService.comptabiliser_reglement(
+                entreprise_id=self.company, payment_id="movement-orphan",
+                invoice_id="invoice-missing", invoice_reference="FAC-MISSING",
+                date_ecriture=self.date, devise="XOF", montant=Decimal("1000"),
+                compte_tresorerie_code="5711",
+            )
+        self.assertEqual(EcritureComptable.objects.count(), 0)
+
+    def test_rejects_credit_note_without_source_invoice_entry(self):
+        with self.assertRaises(ValidationError):
+            ComptabilisationDocumentService.comptabiliser_avoir(
+                entreprise_id=self.company, credit_note_id="credit-orphan",
+                invoice_id="invoice-missing", reference="AV-MISSING",
+                date_ecriture=self.date, devise="XOF", montant_ttc=Decimal("1000"),
+                lignes=[{
+                    "line_type": "classic.service",
+                    "designation": "Avoir",
+                    "net_excluding_tax": "1000",
+                    "tax": "0",
+                    "tax_rate": "0",
+                    "metadata": {},
+                }],
+            )
+        self.assertEqual(EcritureComptable.objects.count(), 0)
