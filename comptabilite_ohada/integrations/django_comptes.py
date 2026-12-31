@@ -285,6 +285,40 @@ def connect():
             from comptabilite_ohada.models import EcritureComptable, ExerciceComptable
             from comptabilite_ohada.services.ecriture_service import EcritureService
 
+            # Les règlements de factures Sɔngɔsɛbɛn sont comptabilisés sous
+            # SDD-REG-* (débit trésorerie / crédit 411), pas sous TRE-*.
+            # La source du mouvement reste un engagement de trésorerie :
+            # il faut donc traiter ce cas avant la contrepassation générique.
+            if instance.source_system == "saheldigital-facturation":
+                from comptabilite_ohada.services.documents_service import (
+                    ComptabilisationDocumentService,
+                )
+                payment_digest = sha256(
+                    f"{instance.entreprise_id}:payment:{instance.pk}".encode("utf-8")
+                ).hexdigest()[:32]
+                payment_reference = f"SDD-REG-{payment_digest}"
+                if EcritureComptable.objects.filter(
+                    entreprise_id=instance.entreprise_id,
+                    reference=payment_reference,
+                ).exists():
+                    compte = instance.compte
+                    if not compte.compte_comptable_code:
+                        raise ValueError(
+                            f"Le compte financier {compte.pk} ne possède pas de code SYSCOHADA."
+                        )
+                    ComptabilisationDocumentService.comptabiliser_annulation_reglement(
+                        entreprise_id=instance.entreprise_id,
+                        reversal_id=str(annulation.pk),
+                        payment_id=str(instance.pk),
+                        invoice_reference=instance.source_reference or instance.reference or instance.libelle,
+                        date_ecriture=annulation.date.date(),
+                        devise=compte.devise_id,
+                        montant=instance.montant,
+                        compte_tresorerie_code=compte.compte_comptable_code,
+                        user=user,
+                    )
+                return
+
             original_reference = f"TRE-{str(instance.pk).replace('-', '')[:32]}"
             original = EcritureComptable.objects.filter(
                 entreprise_id=instance.entreprise_id,
