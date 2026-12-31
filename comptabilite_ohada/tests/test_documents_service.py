@@ -188,6 +188,7 @@ class ComptabilisationDocumentServiceTest(TestCase):
         )
         entry = ComptabilisationDocumentService.comptabiliser_annulation_reglement(
             entreprise_id=self.company, reversal_id="reversal-001",
+            payment_id="movement-to-reverse",
             invoice_reference="FAC-2026-001", date_ecriture=self.date,
             devise="XOF", montant=Decimal("25000"),
             compte_tresorerie_code="5711",
