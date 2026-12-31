@@ -89,3 +89,12 @@ Lorsqu'un mouvement financier de règlement de facture est annulé, le handler i
 - Crédit compte de trésorerie.
 
 L'écriture de vente initiale reste intacte. La référence de l'annulation est déterministe et propre au mouvement d'annulation.
+
+
+## Contrôles renforcés
+
+Les recherches de comptes, journaux et exercices sont strictement limitées à `entreprise_id`. Aucun compte, journal ou exercice global (identifiant vide) n'est repris automatiquement pour une entreprise : les objets comptables doivent être provisionnés dans le périmètre de cette entreprise.
+
+Un règlement exige que l'écriture de sa facture source existe déjà. Un avoir exige également l'écriture de la facture d'origine. Une annulation de règlement exige l'écriture du règlement initial. Ces préconditions empêchent de créer des écritures isolées qui déséquilibreraient les comptes tiers.
+
+Les dates de règlement et d'annulation sont lues depuis le champ `date` du modèle `MouvementCompte` de `django-comptes`.
