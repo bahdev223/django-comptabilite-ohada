@@ -173,3 +173,22 @@ class ComptabilisationDocumentServiceTest(TestCase):
                 ("706", Decimal("50000.00"), Decimal("0.00")),
             ],
         )
+
+
+    def test_reverses_invoice_settlement_without_reversing_the_sale(self):
+        entry = ComptabilisationDocumentService.comptabiliser_annulation_reglement(
+            entreprise_id=self.company, reversal_id="reversal-001",
+            invoice_reference="FAC-2026-001", date_ecriture=self.date,
+            devise="XOF", montant=Decimal("25000"),
+            compte_tresorerie_code="5711",
+        )
+        self.assertEqual(entry.total_debit, Decimal("25000"))
+        self.assertEqual(entry.total_credit, Decimal("25000"))
+        lines = list(entry.lignes.select_related("compte").order_by("compte__code"))
+        self.assertEqual(
+            [(line.compte.code, line.debit, line.credit) for line in lines],
+            [
+                ("411", Decimal("25000.00"), Decimal("0.00")),
+                ("5711", Decimal("0.00"), Decimal("25000.00")),
+            ],
+        )
