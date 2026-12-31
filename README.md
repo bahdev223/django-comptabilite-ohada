@@ -96,3 +96,17 @@ COMPTABILITE_OHADA = {
 ## Licence
 
 MIT
+
+
+### Règlements provenant d'une facture commerciale
+
+Les mouvements émis avec :
+
+- `source_system="saheldigital_documents"`
+- `source_type="invoice"`
+
+ne sont volontairement pas transformés par le handler générique en vente au compte 706. Un règlement de facture n'est pas une nouvelle vente : la vente doit être comptabilisée à l'émission de la facture, puis le règlement doit solder le compte client.
+
+Le connecteur documentaire doit donc fournir les comptes de tiers, de produits et de TVA nécessaires à l'écriture d'émission, puis le compte client et le compte de trésorerie nécessaires à l'écriture de règlement. Tant que cette configuration n'est pas fournie, le moteur préfère ne pas créer d'écriture erronée plutôt que d'inventer une imputation.
+
+Les handlers de signaux sont enregistrés avec `weak=False` et des identifiants stables afin de rester connectés après l'initialisation de l'application.
