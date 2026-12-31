@@ -63,6 +63,9 @@ class InvoiceMovementIntegrationTest(SimpleTestCase):
         movement = SimpleNamespace(
             source_system="saheldigital_documents",
             source_type="invoice",
+            entreprise_id="company-1",
+            source_id="invoice-001",
+            pk=1001,
         )
         self.mouvement_valide.send(
             sender=object, instance=movement, nature="ENCAISSEMENT",
@@ -93,6 +96,9 @@ class InvoiceMovementIntegrationTest(SimpleTestCase):
         movement = SimpleNamespace(
             source_system="saheldigital_documents",
             source_type="invoice",
+            entreprise_id="company-1",
+            source_id="invoice-001",
+            pk=1002,
         )
         self.mouvement_annule.send(
             sender=object, instance=movement, annulation=object(), user=None,
