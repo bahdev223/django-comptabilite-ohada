@@ -220,3 +220,139 @@ class ComptabilisationDocumentService:
             entreprise_id=entreprise_id,
             piece=reference[:50],
         )
+
+
+    @classmethod
+    @transaction.atomic
+    def comptabiliser_reglement(
+        cls, *, entreprise_id: str, payment_id: str, invoice_id: str,
+        invoice_reference: str, date_ecriture: date, devise: str,
+        montant: Decimal, compte_tresorerie_code: str, user=None,
+    ) -> EcritureComptable:
+        """Debit treasury / credit customer for an already-created cash movement."""
+        entreprise_id = str(entreprise_id or "").strip()
+        if not entreprise_id or not payment_id or not invoice_id:
+            raise ValidationError("Entreprise, mouvement et facture sont obligatoires.")
+        amount = cls._money(montant)
+        if amount <= 0:
+            raise ValidationError("Le règlement doit être strictement positif.")
+        config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, actif=True
+        ).first()
+        if config is None:
+            raise ValidationError(f"Aucune configuration documentaire active pour {entreprise_id}.")
+        if config.devise != devise:
+            raise ValidationError("La devise du règlement ne correspond pas à la configuration comptable.")
+        treasury = cls._account(compte_tresorerie_code, entreprise_id)
+        customer = cls._account(config.compte_client_code, entreprise_id)
+        journal = cls._journal(config.journal_reglements_code, entreprise_id)
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        lines = [
+            {"compte": treasury, "debit": amount, "credit": Decimal("0.00"),
+             "libelle": f"Encaissement facture {invoice_reference}"[:200]},
+            {"compte": customer, "debit": Decimal("0.00"), "credit": amount,
+             "libelle": f"Règlement facture {invoice_reference}"[:200]},
+        ]
+        digest = sha256(f"{entreprise_id}:payment:{payment_id}".encode("utf-8")).hexdigest()[:32]
+        operation_reference = f"SDD-REG-{digest}"
+        libelle = f"Règlement facture {invoice_reference}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=operation_reference
+        ).first()
+        if existing is not None:
+            cls._assert_same_existing(existing, lines, date_ecriture, libelle)
+            return existing
+        return EcritureService.creer_ecriture(
+            reference=operation_reference, date_ecriture=date_ecriture,
+            libelle=libelle, journal=journal, lignes=lines,
+            exercice=exercise, user=user, entreprise_id=entreprise_id,
+            piece=invoice_reference[:50],
+        )
+
+    @classmethod
+    @transaction.atomic
+    def comptabiliser_avoir(
+        cls, *, entreprise_id: str, credit_note_id: str, reference: str,
+        date_ecriture: date, devise: str, montant_ttc: Decimal,
+        lignes: list[dict], user=None,
+    ) -> EcritureComptable:
+        """Debit sales/tax and credit customer for an issued credit note."""
+        entreprise_id = str(entreprise_id or "").strip()
+        if not entreprise_id or not credit_note_id or not reference:
+            raise ValidationError("Entreprise, identifiant et référence d'avoir sont obligatoires.")
+        config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, actif=True
+        ).first()
+        if config is None:
+            raise ValidationError(f"Aucune configuration documentaire active pour {entreprise_id}.")
+        if config.devise != devise:
+            raise ValidationError("La devise de l'avoir ne correspond pas à la configuration comptable.")
+        customer = cls._account(config.compte_client_code, entreprise_id)
+        journal = cls._journal(config.journal_ventes_code, entreprise_id)
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        amount = cls._money(montant_ttc)
+        if amount <= 0 or not lignes:
+            raise ValidationError("L'avoir doit avoir un montant positif et des lignes.")
+
+        expected = [{
+            "compte": customer, "debit": Decimal("0.00"), "credit": amount,
+            "libelle": f"Avoir client {reference}"[:200],
+        }]
+        total_ht = Decimal("0.00")
+        total_tax = Decimal("0.00")
+        for position, item in enumerate(lignes, start=1):
+            metadata = item.get("metadata") or {}
+            if not isinstance(metadata, dict):
+                raise ValidationError(f"Métadonnées invalides à la ligne {position}.")
+            line_type = str(item.get("line_type", "")).strip()
+            product_key = str(metadata.get("product_key", "")).strip()
+            product_code = (
+                config.comptes_produits.get(product_key)
+                or config.comptes_produits.get(line_type)
+                or config.compte_produit_defaut_code
+            )
+            product = cls._account(product_code, entreprise_id)
+            ht = cls._money(item.get("net_excluding_tax"))
+            tax = cls._money(item.get("tax"))
+            if ht < 0 or tax < 0:
+                raise ValidationError(f"Montant négatif à la ligne {position}.")
+            if ht:
+                expected.append({
+                    "compte": product, "debit": ht, "credit": Decimal("0.00"),
+                    "libelle": f"Avoir {reference}"[:200],
+                })
+            if tax:
+                tax_code = str(item.get("tax_code", "")).strip()
+                rate = cls._money(item.get("tax_rate", 0))
+                tax_code_account = (
+                    config.comptes_tva.get(tax_code) if tax_code else None
+                ) or config.comptes_tva.get(str(rate))
+                if not tax_code_account:
+                    raise ValidationError(
+                        f"Aucun compte de TVA configuré pour l'avoir, ligne {position}."
+                    )
+                tax_account = cls._account(tax_code_account, entreprise_id)
+                expected.append({
+                    "compte": tax_account, "debit": tax, "credit": Decimal("0.00"),
+                    "libelle": f"TVA avoir {reference}"[:200],
+                })
+            total_ht += ht
+            total_tax += tax
+        if cls._money(total_ht + total_tax) != amount:
+            raise ValidationError("La ventilation HT/TVA de l'avoir ne correspond pas à son TTC.")
+
+        digest = sha256(f"{entreprise_id}:credit-note:{credit_note_id}".encode("utf-8")).hexdigest()[:32]
+        operation_reference = f"SDD-AV-{digest}"
+        libelle = f"Avoir client {reference}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=operation_reference
+        ).first()
+        if existing is not None:
+            cls._assert_same_existing(existing, expected, date_ecriture, libelle)
+            return existing
+        return EcritureService.creer_ecriture(
+            reference=operation_reference, date_ecriture=date_ecriture,
+            libelle=libelle, journal=journal, lignes=expected,
+            exercice=exercise, user=user, entreprise_id=entreprise_id,
+            piece=reference[:50],
+        )
