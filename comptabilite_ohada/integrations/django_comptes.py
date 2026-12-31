@@ -144,6 +144,7 @@ def connect():
             ComptabilisationDocumentService.comptabiliser_annulation_reglement(
                 entreprise_id=instance.entreprise_id,
                 reversal_id=str(annulation.pk),
+                payment_id=str(instance.pk),
                 invoice_reference=instance.source_reference or instance.reference or instance.libelle,
                 date_ecriture=annulation.date.date(),
                 devise=compte.devise_id,
