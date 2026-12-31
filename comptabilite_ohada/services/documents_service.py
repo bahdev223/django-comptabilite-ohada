@@ -328,6 +328,62 @@ class ComptabilisationDocumentService:
 
     @classmethod
     @transaction.atomic
+    def contrepasser_facture_fournisseur(
+        cls, *, entreprise_id: str, invoice_id: str, reference: str,
+        date_ecriture: date, user=None,
+    ) -> EcritureComptable:
+        """Contre-passe l'écriture fournisseur d'origine sans la supprimer."""
+        entreprise_id = str(entreprise_id or "").strip()
+        if not entreprise_id or not invoice_id or not reference:
+            raise ValidationError("Entreprise, facture fournisseur et référence sont obligatoires.")
+        digest = sha256(
+            f"{entreprise_id}:supplier-invoice:{invoice_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        original_reference = f"SDD-ACH-{digest}"
+        original = EcritureComptable.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, reference=original_reference
+        ).prefetch_related("lignes").first()
+        if original is None:
+            raise ValidationError(
+                "Écriture fournisseur d'origine introuvable : contrepassation impossible."
+            )
+        reversal_digest = sha256(
+            f"{entreprise_id}:supplier-invoice-reversal:{invoice_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        reversal_reference = f"SDD-ANF-{reversal_digest}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=reversal_reference
+        ).first()
+        if existing is not None:
+            return existing
+
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        original_lines = list(original.lignes.select_related("compte").all())
+        if not original_lines:
+            raise ValidationError("L'écriture fournisseur d'origine ne contient aucune ligne.")
+        reversal_lines = [
+            {
+                "compte": line.compte,
+                "debit": Decimal(line.credit),
+                "credit": Decimal(line.debit),
+                "libelle": f"Contrepassation facture fournisseur {reference}"[:200],
+            }
+            for line in original_lines
+        ]
+        return EcritureService.creer_ecriture(
+            reference=reversal_reference,
+            date_ecriture=date_ecriture,
+            libelle=f"Annulation facture fournisseur {reference}"[:255],
+            journal=original.journal,
+            lignes=reversal_lines,
+            exercice=exercise,
+            user=user,
+            entreprise_id=entreprise_id,
+            piece=reference[:50],
+        )
+
+    @classmethod
+    @transaction.atomic
     def comptabiliser_reglement(
         cls, *, entreprise_id: str, payment_id: str, invoice_id: str,
         invoice_reference: str, date_ecriture: date, devise: str,
