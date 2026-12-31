@@ -35,10 +35,6 @@ class ComptabilisationDocumentService:
             entreprise_id=entreprise_id, code=str(code), actif=True, est_mouvement=True
         ).first()
         if account is None:
-            account = CompteComptable.objects.filter(
-                entreprise_id="", code=str(code), actif=True, est_mouvement=True
-            ).first()
-        if account is None:
             raise ValidationError(
                 f"Compte SYSCOHADA {code!s} introuvable ou non mouvementable "
                 f"pour l'entreprise {entreprise_id}."
@@ -50,10 +46,6 @@ class ComptabilisationDocumentService:
         journal = JournalComptable.objects.filter(
             entreprise_id=entreprise_id, code=code, actif=True
         ).first()
-        if journal is None:
-            journal = JournalComptable.objects.filter(
-                entreprise_id="", code=code, actif=True
-            ).first()
         if journal is None:
             raise ValidationError(
                 f"Journal des ventes {code} introuvable pour l'entreprise {entreprise_id}."
@@ -68,13 +60,6 @@ class ComptabilisationDocumentService:
             date_fin__gte=operation_date,
             cloture=False,
         ).first()
-        if exercice is None:
-            exercice = ExerciceComptable.objects.filter(
-                entreprise_id="",
-                date_debut__lte=operation_date,
-                date_fin__gte=operation_date,
-                cloture=False,
-            ).first()
         if exercice is None:
             raise ValidationError(
                 f"Aucun exercice ouvert ne couvre la date {operation_date} "
