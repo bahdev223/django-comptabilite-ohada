@@ -1,0 +1,79 @@
+# Intégration des documents commerciaux
+
+## Configuration par entreprise
+
+Créer une instance `ConfigurationDocumentsComptables` pour chaque entreprise qui active la comptabilisation des documents :
+
+- `entreprise_id` : identifiant partagé avec l'application commerciale ;
+- `devise` : devise des factures ;
+- `journal_ventes_code` : journal de vente existant ;
+- `journal_reglements_code` : journal de trésorerie/règlements existant ;
+- `compte_client_code` : compte collectif ou sous-compte client ;
+- `compte_produit_defaut_code` : compte de produit par défaut ;
+- `comptes_produits` : correspondance facultative par clé de produit ou type de ligne ;
+- `comptes_tva` : correspondance obligatoire pour chaque code/taux de TVA effectivement utilisé.
+
+Exemple de configuration (les codes doivent être validés dans le plan de l'entreprise) :
+
+```python
+ConfigurationDocumentsComptables.objects.create(
+    entreprise_id="sahel-001",
+    devise="XOF",
+    journal_ventes_code="VN",
+    journal_reglements_code="TR",
+    compte_client_code="411",
+    compte_produit_defaut_code="706",
+    comptes_produits={
+        "classic.product": "701",
+        "classic.service": "706",
+    },
+    comptes_tva={
+        "TVA18": "4431",
+        "18.00": "4431",
+    },
+)
+```
+
+## Services exposés
+
+### Facture émise
+
+`ComptabilisationDocumentService.comptabiliser_facture(...)`
+
+- Débit compte client pour le TTC.
+- Crédit comptes produits pour les montants HT ventilés.
+- Crédit comptes de TVA configurés pour les montants de taxe.
+- Refuse une ventilation HT + TVA différente du TTC.
+- Refuse un exercice fermé ou ne couvrant pas la date.
+- Utilise une référence source déterministe par entreprise et facture.
+
+### Règlement de facture
+
+`ComptabilisationDocumentService.comptabiliser_reglement(...)`
+
+- Débit compte SYSCOHADA lié au compte financier.
+- Crédit compte client configuré.
+- Utilise l'identifiant du mouvement financier comme clé source.
+- Ne crédite jamais un compte de produit.
+
+Le handler `django-comptes` appelle ce service uniquement pour un mouvement dont la source est `saheldigital_documents / invoice`, et uniquement si l'écriture de facture correspondante existe déjà.
+
+### Avoir
+
+`ComptabilisationDocumentService.comptabiliser_avoir(...)`
+
+- Débit comptes produits et TVA selon les lignes de l'avoir.
+- Crédit compte client pour le TTC.
+- Référence source déterministe par entreprise et avoir.
+
+L'imputation de l'avoir sur une facture est une affectation commerciale ; elle ne crée pas une deuxième écriture. Le remboursement effectif, lorsqu'il existe, doit être un décaissement séparé.
+
+## Limites explicites
+
+- Les comptes et journaux doivent être créés et configurés avant activation.
+- Le service ne crée pas de compte SYSCOHADA automatiquement.
+- Le service ne devine pas le régime TVA.
+- La date d'écriture est la date économique fournie par le document ou le mouvement.
+- Les écritures source sont idempotentes : une répétition identique retourne l'écriture existante ; une répétition avec contenu différent est refusée.
+- Les écritures sont validées via le service central de partie double.
+- La configuration actuelle est un mapping explicite par entreprise ; le lettrage client et la ventilation analytique ne sont pas encore couverts.
