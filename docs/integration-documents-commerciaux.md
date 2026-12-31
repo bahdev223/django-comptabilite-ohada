@@ -77,3 +77,15 @@ L'imputation de l'avoir sur une facture est une affectation commerciale ; elle n
 - Les écritures source sont idempotentes : une répétition identique retourne l'écriture existante ; une répétition avec contenu différent est refusée.
 - Les écritures sont validées via le service central de partie double.
 - La configuration actuelle est un mapping explicite par entreprise ; le lettrage client et la ventilation analytique ne sont pas encore couverts.
+
+
+### Annulation d'un règlement
+
+`ComptabilisationDocumentService.comptabiliser_annulation_reglement(...)`
+
+Lorsqu'un mouvement financier de règlement de facture est annulé, le handler inverse uniquement l'écriture de règlement qui avait été postée :
+
+- Débit compte client.
+- Crédit compte de trésorerie.
+
+L'écriture de vente initiale reste intacte. La référence de l'annulation est déterministe et propre au mouvement d'annulation.
