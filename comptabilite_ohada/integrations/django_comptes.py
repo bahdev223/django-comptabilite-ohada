@@ -8,6 +8,8 @@ comptabilisés comme règlement client (débit trésorerie / crédit 411), et
 jamais comme une nouvelle vente au compte 706.
 """
 
+from hashlib import sha256
+
 from django.dispatch import receiver
 
 
