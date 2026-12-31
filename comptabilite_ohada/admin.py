@@ -3,6 +3,7 @@ from django.contrib import admin
 from .models import (
     CompteComptable,
     ConfigurationComptable,
+    ConfigurationDocumentsComptables,
     EcritureComptable,
     ExerciceComptable,
     Immobilisation,
@@ -44,6 +45,7 @@ class EcritureComptableAdmin(admin.ModelAdmin):
 
 admin.site.register(LigneEcritureComptable)
 admin.site.register(ConfigurationComptable)
+admin.site.register(ConfigurationDocumentsComptables)
 admin.site.register(SoldeInitialComptable)
 admin.site.register(Immobilisation)
 admin.site.register(PlanAmortissement)
