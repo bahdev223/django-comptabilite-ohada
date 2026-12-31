@@ -8,6 +8,7 @@ comptabilisés comme règlement client (débit trésorerie / crédit 411), et
 jamais comme une nouvelle vente au compte 706.
 """
 
+from datetime import date
 from hashlib import sha256
 
 from django.conf import settings
@@ -125,6 +126,7 @@ def connect():
         data = payload.get("data") or {}
         entreprise_id = str(payload.get("entreprise_id") or "")
         config = (getattr(settings, "COMPTABILITE_OHADA", {}) or {}).get("TRESORERIE", {})
+        operation_date = date.fromisoformat(data["date_valeur"]) if data.get("date_valeur") else mouvement.date.date()
         if not entreprise_id:
             raise ValidationError("Entreprise absente de l'événement de trésorerie.")
 
@@ -146,7 +148,7 @@ def connect():
                 payment_id=str(mouvement.pk),
                 invoice_id=engagement.source_id,
                 invoice_reference=engagement.source_reference or mouvement.reference or mouvement.libelle,
-                date_ecriture=mouvement.date.date(),
+                date_ecriture=operation_date,
                 devise=engagement.devise,
                 montant=mouvement.montant,
                 compte_tresorerie_code=treasury_code,
@@ -192,8 +194,8 @@ def connect():
         ).first()
         exercise = ExerciceComptable.objects.filter(
             entreprise_id=entreprise_id,
-            date_debut__lte=mouvement.date.date(),
-            date_fin__gte=mouvement.date.date(),
+            date_debut__lte=operation_date,
+            date_fin__gte=operation_date,
             cloture=False,
         ).first()
         if not treasury or not counterparty or not journal or not exercise:
@@ -221,7 +223,7 @@ def connect():
             return
         EcritureService.creer_ecriture(
             reference=reference,
-            date_ecriture=mouvement.date.date(),
+            date_ecriture=operation_date,
             libelle=mouvement.libelle,
             journal=journal,
             lignes=lines,
