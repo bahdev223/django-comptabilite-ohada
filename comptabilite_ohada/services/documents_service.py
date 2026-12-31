@@ -271,8 +271,8 @@ class ComptabilisationDocumentService:
     ) -> EcritureComptable:
         """Debit sales/tax and credit customer for an issued credit note."""
         entreprise_id = str(entreprise_id or "").strip()
-        if not entreprise_id or not credit_note_id or not reference:
-            raise ValidationError("Entreprise, identifiant et référence d'avoir sont obligatoires.")
+        if not entreprise_id or not credit_note_id or not invoice_id or not reference:
+            raise ValidationError("Entreprise, facture source, identifiant et référence d'avoir sont obligatoires.")
         invoice_reference_key = cls._source_reference(entreprise_id, invoice_id)
         if not EcritureComptable.objects.filter(
             entreprise_id=entreprise_id, reference=invoice_reference_key
@@ -369,8 +369,8 @@ class ComptabilisationDocumentService:
         """Reverse a previously posted invoice settlement, never the invoice sale."""
         entreprise_id = str(entreprise_id or "").strip()
         amount = cls._money(montant)
-        if not entreprise_id or not reversal_id or amount <= 0:
-            raise ValidationError("Entreprise, annulation et montant positif sont obligatoires.")
+        if not entreprise_id or not reversal_id or not payment_id or amount <= 0:
+            raise ValidationError("Entreprise, règlement source, annulation et montant positif sont obligatoires.")
         payment_digest = sha256(
             f"{entreprise_id}:payment:{payment_id}".encode("utf-8")
         ).hexdigest()[:32]
