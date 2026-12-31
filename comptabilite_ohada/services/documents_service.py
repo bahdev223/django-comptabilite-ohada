@@ -361,7 +361,8 @@ class ComptabilisationDocumentService:
     @classmethod
     @transaction.atomic
     def comptabiliser_annulation_reglement(
-        cls, *, entreprise_id: str, reversal_id: str, invoice_reference: str,
+        cls, *, entreprise_id: str, reversal_id: str, payment_id: str,
+        invoice_reference: str,
         date_ecriture: date, devise: str, montant: Decimal,
         compte_tresorerie_code: str, user=None,
     ) -> EcritureComptable:
@@ -370,6 +371,16 @@ class ComptabilisationDocumentService:
         amount = cls._money(montant)
         if not entreprise_id or not reversal_id or amount <= 0:
             raise ValidationError("Entreprise, annulation et montant positif sont obligatoires.")
+        payment_digest = sha256(
+            f"{entreprise_id}:payment:{payment_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        payment_reference = f"SDD-REG-{payment_digest}"
+        if not EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=payment_reference
+        ).exists():
+            raise ValidationError(
+                "L'annulation ne peut pas être comptabilisée sans écriture de règlement source."
+            )
         config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
             entreprise_id=entreprise_id, actif=True
         ).first()
