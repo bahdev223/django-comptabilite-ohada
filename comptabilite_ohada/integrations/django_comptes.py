@@ -145,7 +145,7 @@ def connect():
                 entreprise_id=instance.entreprise_id,
                 reversal_id=str(annulation.pk),
                 invoice_reference=instance.source_reference or instance.reference or instance.libelle,
-                date_ecriture=annulation.created_at.date(),
+                date_ecriture=annulation.date.date(),
                 devise=compte.devise_id,
                 montant=instance.montant,
                 compte_tresorerie_code=compte.compte_comptable_code,
