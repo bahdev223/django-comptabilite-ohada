@@ -8,6 +8,8 @@ comptabilisés comme règlement client (débit trésorerie / crédit 411), et
 jamais comme une nouvelle vente au compte 706.
 """
 
+from hashlib import sha256
+
 from django.dispatch import receiver
 
 
@@ -121,6 +123,34 @@ def connect():
     def on_mouvement_annule(sender, instance, annulation, user, **kwargs):
         """Les mouvements documentaires sont annulés par leur connecteur comptable dédié."""
         if _is_document_invoice_movement(instance):
+            from comptabilite_ohada.models import EcritureComptable
+            from comptabilite_ohada.services.documents_service import (
+                ComptabilisationDocumentService,
+            )
+            payment_digest = sha256(
+                f"{instance.entreprise_id}:payment:{instance.pk}".encode("utf-8")
+            ).hexdigest()[:32]
+            payment_reference = f"SDD-REG-{payment_digest}"
+            if not EcritureComptable.objects.filter(
+                entreprise_id=instance.entreprise_id,
+                reference=payment_reference,
+            ).exists():
+                return
+            compte = instance.compte
+            if not compte.compte_comptable_code:
+                raise ValueError(
+                    f"Le compte financier {compte.pk} ne possède pas de code SYSCOHADA."
+                )
+            ComptabilisationDocumentService.comptabiliser_annulation_reglement(
+                entreprise_id=instance.entreprise_id,
+                reversal_id=str(annulation.pk),
+                invoice_reference=instance.source_reference or instance.reference or instance.libelle,
+                date_ecriture=annulation.created_at.date(),
+                devise=compte.devise_id,
+                montant=instance.montant,
+                compte_tresorerie_code=compte.compte_comptable_code,
+                user=user,
+            )
             return
 
         compte = instance.compte
