@@ -66,7 +66,7 @@ class EcritureService:
     @classmethod
     @transaction.atomic
     def creer_ecriture(cls, reference, date_ecriture, libelle, journal, lignes,
-                       exercice=None, piece=None, validee=True, user=None):
+                       exercice=None, piece=None, validee=True, user=None, entreprise_id=""):
         if exercice is None:
             exercice = cls.get_exercice(date_ecriture)
         # get_exercice rend None quand aucun exercice ouvert ne couvre la
@@ -121,6 +121,7 @@ class EcritureService:
             exercice=exercice,
             validee=validee,
             created_by=user.username if hasattr(user, "username") and user else str(user or ""),
+            entreprise_id=str(entreprise_id or ""),
         )
 
         for ligne in lignes:
