@@ -11,10 +11,17 @@ class ConfigurationDocumentsComptables(models.Model):
     journal_reglements_code = models.CharField(max_length=10, default="TR")
     compte_client_code = models.CharField(max_length=20)
     compte_produit_defaut_code = models.CharField(max_length=20)
+    # Paramètres fournisseurs, facultatifs tant que ce flux n’est pas activé.
+    journal_achats_code = models.CharField(max_length=10, default="AC")
+    compte_fournisseur_code = models.CharField(max_length=20, blank=True, default="")
     # Mapping JSON explicite : line_type ou product_key -> compte produit.
     comptes_produits = models.JSONField(default=dict, blank=True)
     # Mapping JSON explicite : tax_code ou taux (ex. "18.00") -> compte TVA.
     comptes_tva = models.JSONField(default=dict, blank=True)
+    # Clés : nature ou nature:accounting_key ; valeurs : codes du plan de l’entreprise.
+    comptes_achats = models.JSONField(default=dict, blank=True)
+    # Clés : code TVA ou taux ; valeurs : comptes de TVA déductible.
+    comptes_tva_deductible = models.JSONField(default=dict, blank=True)
     actif = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -34,3 +41,7 @@ class ConfigurationDocumentsComptables(models.Model):
             raise ValidationError({"comptes_produits": "Un objet de correspondance est attendu."})
         if not isinstance(self.comptes_tva, dict):
             raise ValidationError({"comptes_tva": "Un objet de correspondance est attendu."})
+        if not isinstance(self.comptes_achats, dict):
+            raise ValidationError({"comptes_achats": "Un objet de correspondance est attendu."})
+        if not isinstance(self.comptes_tva_deductible, dict):
+            raise ValidationError({"comptes_tva_deductible": "Un objet de correspondance est attendu."})
