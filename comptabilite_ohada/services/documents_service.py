@@ -355,3 +355,49 @@ class ComptabilisationDocumentService:
             exercice=exercise, user=user, entreprise_id=entreprise_id,
             piece=reference[:50],
         )
+
+
+    @classmethod
+    @transaction.atomic
+    def comptabiliser_annulation_reglement(
+        cls, *, entreprise_id: str, reversal_id: str, invoice_reference: str,
+        date_ecriture: date, devise: str, montant: Decimal,
+        compte_tresorerie_code: str, user=None,
+    ) -> EcritureComptable:
+        """Reverse a previously posted invoice settlement, never the invoice sale."""
+        entreprise_id = str(entreprise_id or "").strip()
+        amount = cls._money(montant)
+        if not entreprise_id or not reversal_id or amount <= 0:
+            raise ValidationError("Entreprise, annulation et montant positif sont obligatoires.")
+        config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
+            entreprise_id=entreprise_id, actif=True
+        ).first()
+        if config is None:
+            raise ValidationError(f"Aucune configuration documentaire active pour {entreprise_id}.")
+        if config.devise != devise:
+            raise ValidationError("La devise de l'annulation ne correspond pas à la configuration comptable.")
+        treasury = cls._account(compte_tresorerie_code, entreprise_id)
+        customer = cls._account(config.compte_client_code, entreprise_id)
+        journal = cls._journal(config.journal_reglements_code, entreprise_id)
+        exercise = cls._exercice(date_ecriture, entreprise_id)
+        lines = [
+            {"compte": customer, "debit": amount, "credit": Decimal("0.00"),
+             "libelle": f"Annulation règlement {invoice_reference}"[:200]},
+            {"compte": treasury, "debit": Decimal("0.00"), "credit": amount,
+             "libelle": f"Annulation règlement {invoice_reference}"[:200]},
+        ]
+        digest = sha256(f"{entreprise_id}:payment-reversal:{reversal_id}".encode("utf-8")).hexdigest()[:32]
+        operation_reference = f"SDD-ANR-{digest}"
+        libelle = f"Annulation règlement facture {invoice_reference}"
+        existing = EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=operation_reference
+        ).first()
+        if existing is not None:
+            cls._assert_same_existing(existing, lines, date_ecriture, libelle)
+            return existing
+        return EcritureService.creer_ecriture(
+            reference=operation_reference, date_ecriture=date_ecriture,
+            libelle=libelle, journal=journal, lignes=lines,
+            exercice=exercise, user=user, entreprise_id=entreprise_id,
+            piece=invoice_reference[:50],
+        )
