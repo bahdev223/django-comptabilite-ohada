@@ -256,6 +256,48 @@ def connect():
     )
     def on_mouvement_annulation_en_cours(sender, instance, annulation, user, **kwargs):
         """Poste la contrepassation avant validation de l'annulation financière."""
+        if _is_treasury_engagement_movement(instance):
+            from comptabilite_ohada.models import EcritureComptable
+            from comptabilite_ohada.services.ecriture_service import EcritureService
+
+            original_reference = f"TRE-{str(instance.pk).replace('-', '')[:32]}"
+            original = EcritureComptable.objects.filter(
+                entreprise_id=instance.entreprise_id,
+                reference=original_reference,
+            ).prefetch_related("lignes").first()
+            if original is None:
+                return
+            reversal_reference = f"TRE-REV-{str(annulation.pk).replace('-', '')[:29]}"
+            if EcritureComptable.objects.filter(
+                entreprise_id=instance.entreprise_id,
+                reference=reversal_reference,
+            ).exists():
+                return
+            reversal_lines = [
+                {
+                    "compte": line.compte,
+                    "debit": line.credit,
+                    "credit": line.debit,
+                    "libelle": f"Contrepassation - {line.libelle or original.libelle}"[:200],
+                }
+                for line in original.lignes.select_related("compte").all()
+            ]
+            exercise = EcritureService.get_exercice(annulation.date.date())
+            if exercise is None:
+                raise ValidationError("Aucun exercice ouvert pour contrepasser le règlement.")
+            EcritureService.creer_ecriture(
+                reference=reversal_reference,
+                date_ecriture=annulation.date.date(),
+                libelle=f"Annulation - {original.libelle}"[:255],
+                journal=original.journal,
+                lignes=reversal_lines,
+                exercice=exercise,
+                user=user,
+                entreprise_id=instance.entreprise_id,
+                piece=(instance.source_reference or instance.reference or "")[:50],
+            )
+            return
+
         if not _is_document_invoice_movement(instance):
             return
 
@@ -298,9 +340,8 @@ def connect():
     )
     def on_mouvement_annule(sender, instance, annulation, user, **kwargs):
         """Traite les annulations génériques après validation financière."""
-        if _is_document_invoice_movement(instance):
-            # Document settlement reversals were posted by the synchronous
-            # pre-commit handler above. Never post a second counter-entry here.
+        if _is_document_invoice_movement(instance) or _is_treasury_engagement_movement(instance):
+            # Les contrepassations sont publiées par le handler synchrone.
             return
 
         compte = instance.compte
