@@ -36,7 +36,7 @@ def connect():
         )
         from comptes.signals.tresorerie import (
             facture_client_emise, facture_fournisseur_recue, facture_fournisseur_annulee,
-            transaction_realisee_en_cours,
+            facture_fournisseur_avoir_recu, transaction_realisee_en_cours,
         )
     except ImportError:
         return
@@ -176,6 +176,31 @@ def connect():
             invoice_id=str(data["invoice_id"]),
             reference=str(data.get("invoice_number") or engagement.source_reference),
             date_ecriture=date_annulation,
+            user=None,
+        )
+
+    @receiver(
+        facture_fournisseur_avoir_recu,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.facture_fournisseur_avoir_recu",
+    )
+    def on_facture_fournisseur_avoir_recu(
+        sender, payload, engagement, credit_note_id, date_avoir, **kwargs
+    ):
+        """Comptabilise un avoir fournisseur en réduction des achats et de la dette."""
+        data = payload.get("data") or {}
+        from comptabilite_ohada.services.documents_service import (
+            ComptabilisationDocumentService,
+        )
+        ComptabilisationDocumentService.comptabiliser_avoir_fournisseur(
+            entreprise_id=engagement.entreprise_id,
+            credit_note_id=str(credit_note_id),
+            invoice_id=str(data["invoice_id"]),
+            reference=str(data.get("credit_note_number") or credit_note_id),
+            date_ecriture=date_avoir,
+            devise=str(data.get("currency") or engagement.devise),
+            montant_ttc=data["total_amount"],
+            lignes=data.get("lines") or [],
             user=None,
         )
 
