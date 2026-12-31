@@ -43,6 +43,20 @@ def connect():
             from comptabilite_ohada.services.documents_service import (
                 ComptabilisationDocumentService,
             )
+            from comptabilite_ohada.models import EcritureComptable
+            invoice_entry_reference = (
+                ComptabilisationDocumentService._source_reference(
+                    instance.entreprise_id, instance.source_id
+                )
+            )
+            if not EcritureComptable.objects.filter(
+                entreprise_id=instance.entreprise_id,
+                reference=invoice_entry_reference,
+            ).exists():
+                # Facture non encore comptabilisée (intégration documentaire
+                # désactivée ou configuration absente) : ne pas créer un
+                # règlement isolé qui fausserait le compte client.
+                return
             compte = instance.compte
             if not compte.compte_comptable_code:
                 raise ValueError(
