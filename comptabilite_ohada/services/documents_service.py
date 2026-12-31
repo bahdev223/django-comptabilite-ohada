@@ -222,6 +222,13 @@ class ComptabilisationDocumentService:
         amount = cls._money(montant)
         if amount <= 0:
             raise ValidationError("Le règlement doit être strictement positif.")
+        invoice_reference_key = cls._source_reference(entreprise_id, invoice_id)
+        if not EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=invoice_reference_key
+        ).exists():
+            raise ValidationError(
+                "Le règlement ne peut pas être comptabilisé avant l'écriture de la facture source."
+            )
         config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
             entreprise_id=entreprise_id, actif=True
         ).first()
@@ -258,14 +265,21 @@ class ComptabilisationDocumentService:
     @classmethod
     @transaction.atomic
     def comptabiliser_avoir(
-        cls, *, entreprise_id: str, credit_note_id: str, reference: str,
-        date_ecriture: date, devise: str, montant_ttc: Decimal,
+        cls, *, entreprise_id: str, credit_note_id: str, invoice_id: str,
+        reference: str, date_ecriture: date, devise: str, montant_ttc: Decimal,
         lignes: list[dict], user=None,
     ) -> EcritureComptable:
         """Debit sales/tax and credit customer for an issued credit note."""
         entreprise_id = str(entreprise_id or "").strip()
         if not entreprise_id or not credit_note_id or not reference:
             raise ValidationError("Entreprise, identifiant et référence d'avoir sont obligatoires.")
+        invoice_reference_key = cls._source_reference(entreprise_id, invoice_id)
+        if not EcritureComptable.objects.filter(
+            entreprise_id=entreprise_id, reference=invoice_reference_key
+        ).exists():
+            raise ValidationError(
+                "L'avoir ne peut pas être comptabilisé avant l'écriture de sa facture source."
+            )
         config = ConfigurationDocumentsComptables.objects.select_for_update().filter(
             entreprise_id=entreprise_id, actif=True
         ).first()
