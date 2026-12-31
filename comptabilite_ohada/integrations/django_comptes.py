@@ -1,11 +1,21 @@
 """
 Intégration avec django-comptes.
 
-Écoute les signaux de django-comptes pour créer automatiquement
-les écritures comptables correspondant aux mouvements financiers.
+Les mouvements financiers ordinaires sont traduits en écritures comptables
+selon les règles historiques du module. Les règlements issus d'une facture
+commerciale sont exclus de cette règle générique : ils doivent être
+comptabilisés comme règlement client (débit trésorerie / crédit 411), et
+jamais comme une nouvelle vente au compte 706.
 """
 
 from django.dispatch import receiver
+
+
+def _is_document_invoice_movement(instance):
+    return (
+        getattr(instance, "source_system", "") == "saheldigital_documents"
+        and getattr(instance, "source_type", "") == "invoice"
+    )
 
 
 def connect():
@@ -19,9 +29,20 @@ def connect():
 
     from comptabilite_ohada.services.ecriture_service import EcritureService
 
-    @receiver(mouvement_valide)
+    @receiver(
+        mouvement_valide,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.mouvement_valide",
+    )
     def on_mouvement_valide(sender, instance, nature, montant, user, **kwargs):
-        """À chaque mouvement validé dans comptes, créer l'écriture comptable."""
+        """Comptabilise les mouvements génériques, sans requalifier un règlement de facture en vente."""
+        if _is_document_invoice_movement(instance):
+            # La facture commerciale doit être comptabilisée une seule fois
+            # à son émission. Son règlement ne constitue pas un produit.
+            # Le connecteur documentaire dédié prendra en charge le couple
+            # facture / règlement avec les comptes tiers configurés.
+            return
+
         compte = instance.compte
         compte_code = compte.compte_comptable_code or "571"
 
@@ -42,7 +63,11 @@ def connect():
                 user=user,
             )
 
-    @receiver(transfert_effectue)
+    @receiver(
+        transfert_effectue,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.transfert_effectue",
+    )
     def on_transfert_effectue(sender, instance, source, destination, montant, user, **kwargs):
         """À chaque transfert comptes → comptes, créer l'écriture de virement."""
         source_code = source.compte_comptable_code or "571"
@@ -56,11 +81,16 @@ def connect():
             user=user,
         )
 
-    from comptes.signals.mouvement import mouvement_annule
-
-    @receiver(mouvement_annule)
+    @receiver(
+        mouvement_annule,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.mouvement_annule",
+    )
     def on_mouvement_annule(sender, instance, annulation, user, **kwargs):
-        """À chaque annulation, créer l'écriture d'annulation."""
+        """Les mouvements documentaires sont annulés par leur connecteur comptable dédié."""
+        if _is_document_invoice_movement(instance):
+            return
+
         compte = instance.compte
         compte_code = compte.compte_comptable_code or "571"
         EcritureService.creer_ecriture_regularisation(
