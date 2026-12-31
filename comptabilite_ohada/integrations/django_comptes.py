@@ -34,7 +34,9 @@ def connect():
             mouvement_valide, mouvement_annule, mouvement_annulation_en_cours,
             transfert_effectue,
         )
-        from comptes.signals.tresorerie import facture_client_emise, transaction_realisee_en_cours
+        from comptes.signals.tresorerie import (
+            facture_client_emise, facture_fournisseur_recue, transaction_realisee_en_cours,
+        )
     except ImportError:
         return
 
@@ -129,6 +131,29 @@ def connect():
             devise=engagement.devise,
             montant_ttc=data.get("montant_ttc", engagement.montant_total),
             lignes=data.get("lignes") or [],
+            user=None,
+        )
+
+    @receiver(
+        facture_fournisseur_recue,
+        weak=False,
+        dispatch_uid="comptabilite_ohada.django_comptes.facture_fournisseur_recue",
+    )
+    def on_facture_fournisseur_recue(sender, payload, engagement, **kwargs):
+        """Comptabilise la dette fournisseur à partir des lignes détaillées reçues."""
+        data = payload.get("data") or {}
+        from comptabilite_ohada.services.documents_service import (
+            ComptabilisationDocumentService,
+        )
+        operation_date = date.fromisoformat(data["issued_at"])
+        ComptabilisationDocumentService.comptabiliser_facture_fournisseur(
+            entreprise_id=engagement.entreprise_id,
+            invoice_id=str(data["invoice_id"]),
+            reference=str(data.get("invoice_number") or engagement.source_reference),
+            date_ecriture=operation_date,
+            devise=str(data.get("currency") or engagement.devise),
+            montant_ttc=data.get("total_amount", engagement.montant_total),
+            lignes=data.get("lines") or [],
             user=None,
         )
 
