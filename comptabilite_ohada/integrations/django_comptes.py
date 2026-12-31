@@ -221,7 +221,14 @@ def connect():
             mapping_key = ":".join(filter(None, [
                 engagement.source_system, engagement.source_type, category_code,
             ]))
-            mapping = mappings.get(mapping_key) or mappings.get(category_code)
+            source_mapping_key = ":".join(filter(None, [
+                engagement.source_system, engagement.source_type,
+            ]))
+            mapping = (
+                mappings.get(mapping_key)
+                or mappings.get(source_mapping_key)
+                or mappings.get(category_code)
+            )
             if not mapping or not mapping.get("COMPTE_CONTREPARTIE"):
                 raise ValidationError(
                     f"Aucune imputation SYSCOHADA configurée pour le flux {mapping_key or 'sans catégorie'}."
