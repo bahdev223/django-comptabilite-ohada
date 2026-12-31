@@ -257,7 +257,7 @@ def connect():
     def on_mouvement_annulation_en_cours(sender, instance, annulation, user, **kwargs):
         """Poste la contrepassation avant validation de l'annulation financière."""
         if _is_treasury_engagement_movement(instance):
-            from comptabilite_ohada.models import EcritureComptable
+            from comptabilite_ohada.models import EcritureComptable, ExerciceComptable
             from comptabilite_ohada.services.ecriture_service import EcritureService
 
             original_reference = f"TRE-{str(instance.pk).replace('-', '')[:32]}"
@@ -282,7 +282,12 @@ def connect():
                 }
                 for line in original.lignes.select_related("compte").all()
             ]
-            exercise = EcritureService.get_exercice(annulation.date.date())
+            exercise = ExerciceComptable.objects.filter(
+                entreprise_id=instance.entreprise_id,
+                date_debut__lte=annulation.date.date(),
+                date_fin__gte=annulation.date.date(),
+                cloture=False,
+            ).first()
             if exercise is None:
                 raise ValidationError("Aucun exercice ouvert pour contrepasser le règlement.")
             EcritureService.creer_ecriture(
