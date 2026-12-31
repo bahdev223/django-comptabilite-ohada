@@ -52,7 +52,7 @@ ConfigurationDocumentsComptables.objects.create(
 `ComptabilisationDocumentService.comptabiliser_facture_fournisseur(...)`
 
 - Débit des comptes d'achats/stock/immobilisations selon la nature et la clé de chaque ligne.
-- Débit du compte de TVA déductible configuré pour chaque code ou taux de TVA.
+- Débit du compte de TVA déductible configuré pour chaque code ou taux lorsque `tax_deductible=true`. Si `tax_deductible=false`, la TVA non récupérable augmente le coût du compte associé à la nature de la ligne.
 - Crédit du compte fournisseur pour le TTC.
 - Utilise le journal d'achats et une référence source idempotente propres à l'entreprise.
 - Refuse une ventilation HT + TVA différente du TTC, un mapping manquant, un exercice fermé ou un compte absent.
@@ -62,7 +62,7 @@ Configuration complémentaire dans `ConfigurationDocumentsComptables` :
 - `journal_achats_code` : journal d'achats existant.
 - `compte_fournisseur_code` : compte collectif fournisseur configuré dans le plan de l'entreprise.
 - `comptes_achats` : mapping explicite par nature (`stock`, `charge`, `immobilisation`) ou par `nature:accounting_key`.
-- `comptes_tva_deductible` : mapping explicite par code TVA ou taux.
+- `comptes_tva_deductible` : mapping explicite par code TVA ou taux, utilisé uniquement pour les lignes avec TVA récupérable.
 
 Exemple indicatif — les codes sont à valider dans le plan comptable de l'entreprise :
 
